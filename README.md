@@ -12,7 +12,7 @@
 
 [![zero runtime deps](https://img.shields.io/badge/runtime%20deps-0-4fd6a7)](#为什么它不糊弄你)
 [![node](https://img.shields.io/badge/Node-%E2%89%A520-5aa9ff)](#五分钟跑起来)
-[![release](https://img.shields.io/badge/release-v0.3.0-b98cff)](https://github.com/zhl110/convledger/releases/tag/v0.3.0)
+[![release](https://img.shields.io/badge/release-v0.3.113-b98cff)](https://github.com/zhl110/convledger/releases/tag/v0.3.113)
 [![served locally](https://img.shields.io/badge/served%20on-127.0.0.1%3A8765-f2b45a)](#页面长这样)
 
 ![本机看板：整理覆盖、账本总量、六家 agent 卡片与错题告警](docs/img/app.png)
@@ -255,8 +255,8 @@ basis=model（归纳，不过六条判据） · 写于 2026-11-03 03:30
 
 ## 版本、升级与卸载
 
-- **版本看 tag 与 CHANGELOG**：当前 `v0.3.0`（[发布说明](https://github.com/zhl110/convledger/releases/tag/v0.3.0)）。`v0.1.0` 是第一个对外版本；之后的**对外功能批次**才进一个小版本（0.1 → 0.2 → 0.3），修 bug 走补丁号（0.3.x），接口稳定之前不进 1.0。发布记录在 [Releases](https://github.com/zhl110/convledger/releases)，行为级变更逐条在 [CHANGELOG.md](CHANGELOG.md)，命令行看当前版本：`convledger --version`。
-- **v0.3.0 亮点**：六家宿主统一六态状态与接入回执；任务范围四分类、规则/经验有效集；统一新鲜度与失败恢复；桌面启动与模型断供口径修整；后台补账「已提交被误报失败」根治。完整清单见发布说明。
+- **版本看 tag 与 CHANGELOG**：当前 `v0.3.113`（[发布说明](https://github.com/zhl110/convledger/releases/tag/v0.3.113)）。`v0.1.0` 是第一个对外版本；之后的**对外功能批次**才进一个小版本（0.1 → 0.2 → 0.3），补丁号随开发提交递增（0.3.x，应用窗显示的版本就是它），接口稳定之前不进 1.0。**基准版**（`tool/package.json`）与**对外 tag** 不同源：对外 tag 取发布当天的构建号，基准版只在功能批次时手动上调，详见 `PUBLISH.md` 第 4 节。发布记录在 [Releases](https://github.com/zhl110/convledger/releases)，行为级变更逐条在 [CHANGELOG.md](CHANGELOG.md)，命令行看对外版本：`convledger --version`。
+- **v0.3.113 亮点**：六家宿主统一六态状态与接入回执；任务范围四分类、规则/经验有效集；统一新鲜度与失败恢复；桌面启动与模型断供口径修整；前台补账改为常驻会话 + 定时器主动注入（不用先发一条消息点火）。完整清单见发布说明。
 - **机制总览**：运行流程、收尾/补账/画像、档位位置、规则与已知边界一页看 `convledger help`。
 - **升级**：`git pull --ff-only` 落地后 `post-merge` 转发壳自动跑 `upgrade`，一次对齐八家 Skill 副本、快捷方式、hub 与版本水位；新机器先跑 `convledger on` 或 `setup` 装上钩子。纯版本升级只做 `upgrade --check` + hub `/health` 轻量确认，全量自测只在改过 `tool/src` 或 `tool/test` 时跑。改了 `tool/web/` 或 `src/` 要重启 hub（`map --stop` 再 `map`），**已经开着的页面刷新一次**。
 - **卸载**：`setup --uninstall` 只撤自己写过的东西——Skill 文件、`settings.json.hooks` 里自己的六条（别人的 hook 与配置键原样保留）、那两个快捷方式。账本与导出是派生数据，命令只打印路径，删不删由你决定。

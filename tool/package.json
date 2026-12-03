@@ -1,6 +1,6 @@
 {
   "name": "convledger",
-  "version": "0.3.0",
+  "version": "0.3.113",
   "private": true,
   "description": "带锚点的会话结构账本 — 边聊边压、压完还能溯源回原文",
   "author": {
