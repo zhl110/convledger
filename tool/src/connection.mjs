@@ -1,6 +1,6 @@
 // 连接的分层视图与双向开关。
 //
-// 连接从来不是「一个开关」：hooks（四家 settings.json / hooks.json ＋ OpenCode 插件）、Skill（五家目录）、
+// 连接从来不是「一个开关」：hooks（四家 settings.json / hooks.json ＋ OpenCode 插件）、Skill（八家目录）、
 // hub 常驻服务、桌面入口，各挂各的，挂上就散落在各家用户级配置里。以前只给了「连接」，
 // 断开要自己去翻脚本、还容易伤到单源真值（Junction 穿透）。这里把四层收成一条命令、一份状态。
 //
@@ -108,6 +108,7 @@ export async function connectionState({ root, home = os.homedir(), env = process
   const repo = path.resolve(root, '..', '..', '..');
   const conf = {
     qoder: env.QODER_CONFIG_DIR || path.join(home, '.qoder'),
+    'qoder-cn': env.QODER_CN_CONFIG_DIR || path.join(home, '.qoder-cn'),
     'claude-code': env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'),
     workbuddy: env.WORKBUDDY_CONFIG_DIR || path.join(home, '.workbuddy'),
     codex: env.CODEX_HOME || path.join(home, '.codex'),
@@ -115,6 +116,7 @@ export async function connectionState({ root, home = os.homedir(), env = process
   };
   const hooks = [
     { id: 'qoder', label: 'Qoder', ...hookCount(path.join(conf.qoder, 'settings.json')) },
+    { id: 'qoder-cn', label: 'Qoder CN', ...hookCount(path.join(conf['qoder-cn'], 'settings.json')) },
     { id: 'claude-code', label: 'Claude Code', ...hookCount(path.join(conf['claude-code'], 'settings.json')) },
     { id: 'workbuddy', label: 'WorkBuddy', ...hookCount(path.join(conf.workbuddy, 'settings.json')) },
     { id: 'codex', label: 'Codex（用户级）', ...hookCount(path.join(conf.codex, 'hooks.json')) },

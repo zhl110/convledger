@@ -19,11 +19,12 @@
   <rect x="34" y="104" width="212" height="212" rx="14" fill="#141d33" stroke="#2b3a5d"/>
   <text x="56" y="134" fill="#dbe6f7" font-family="Segoe UI, PingFang SC, Noto Sans SC, sans-serif" font-size="15" font-weight="700">宿主会话日志</text>
   <text x="56" y="156" fill="#8fa6c8" font-family="Segoe UI, PingFang SC, Noto Sans SC, sans-serif" font-size="13">append-only JSONL</text>
-  <g font-family="Segoe UI, PingFang SC, Noto Sans SC, sans-serif" font-size="13" fill="#a9c0e2">
-    <text x="56" y="192">Qoder</text><text x="56" y="214">Claude Code</text>
-    <text x="56" y="236">WorkBuddy</text><text x="56" y="258">OpenCode（SQLite 投影）</text>
+  <g font-family="Segoe UI, PingFang SC, Noto Sans SC, sans-serif" font-size="12.5" fill="#a9c0e2">
+    <text x="56" y="184">Qoder</text><text x="56" y="202">Qoder CN</text>
+    <text x="56" y="220">Claude Code</text><text x="56" y="238">WorkBuddy</text>
+    <text x="56" y="256">OpenCode（SQLite 投影）</text><text x="56" y="274">Codex</text>
   </g>
-  <text x="56" y="284" fill="#4fd6a7" font-family="Segoe UI, PingFang SC, Noto Sans SC, sans-serif" font-size="12">全程只读，不改宿主</text>
+  <text x="56" y="298" fill="#4fd6a7" font-family="Segoe UI, PingFang SC, Noto Sans SC, sans-serif" font-size="12">全程只读，不改宿主</text>
 
   <!-- 五层 -->
   <g font-family="Segoe UI, PingFang SC, Noto Sans SC, sans-serif">

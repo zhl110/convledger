@@ -57,6 +57,12 @@ const qoder = {
   },
 };
 
+const qoderCn = {
+  ...qoder,
+  id: 'qoder-cn',
+  get roots() { return [`${runnerHome('QODER_CN_CONFIG_DIR', '.qoder-cn')}/projects`]; },
+};
+
 const claudeCode = {
   id: 'claude-code',
   get roots() { return [`${runnerHome('CLAUDE_CONFIG_DIR', '.claude')}/projects`]; },
@@ -199,7 +205,7 @@ const codex = {
   },
 };
 
-export const ADAPTERS = [opencode, qoder, claudeCode, workbuddy, codex];
+export const ADAPTERS = [opencode, qoder, qoderCn, claudeCode, workbuddy, codex];
 
 /** 所有 runner 的会话根，单一事实源。hook 的 transcript_path 白名单、按 sid 找源
  *  都走这里——曾经 hook 自己只列了 Qoder/WorkBuddy 两个根，结果 Claude Code 的会话
@@ -208,9 +214,25 @@ export function sourceRoots(adapters = ADAPTERS) {
   return [...new Set(adapters.flatMap((a) => a.roots))].map((r) => r.replace(/\\/g, '/'));
 }
 
-export function detectAdapter(records) {
+export function adapterForSource(sourceFile, adapters = ADAPTERS) {
+  if (!sourceFile) return null;
+  const file = path.resolve(String(sourceFile)).replace(/\\/g, '/').toLowerCase();
+  const matches = adapters.filter((adapter) => adapter.roots.some((root) => {
+    const dir = path.resolve(root).replace(/\\/g, '/').toLowerCase().replace(/\/$/, '');
+    return file.startsWith(`${dir}/`);
+  }));
+  if (matches.length < 2) return matches[0] ?? null;
+  const product = String(process.env.QODER_PRODUCT_ID || '').toLowerCase();
+  const declared = matches.find((adapter) => adapter.id === product);
+  if (declared) return declared;
+  return matches.find((adapter) => adapter.id === 'qoder-cn'
+    && adapter.roots.some((root) => path.resolve(root).replace(/\\/g, '/').toLowerCase().endsWith('/.qoder-cn/projects')))
+    ?? matches[0];
+}
+
+export function detectAdapter(records, sourceFile = null) {
   const sample = records.slice(0, 40);
-  return ADAPTERS.find((a) => a.detect(sample)) ?? null;
+  return adapterForSource(sourceFile) ?? ADAPTERS.find((a) => a.detect(sample)) ?? null;
 }
 
 /** The raw log -> the shape everything downstream understands. Runners whose prose is
@@ -232,6 +254,7 @@ export function listSessions(adapters = ADAPTERS) {
     try { syncCodexProjections(); } catch { /* 由 codex 模块自己记错 */ }
   }
   const out = [];
+  const seen = new Set();
   // The runner is whatever adapter owns the directory, so a third runner is one
   // more ADAPTERS entry — this loop never has to learn its path shape.
   for (const adapter of adapters) for (const root of adapter.roots) {
@@ -242,11 +265,14 @@ export function listSessions(adapters = ADAPTERS) {
       for (const f of fs.readdirSync(abs)) {
         if (!f.endsWith('.jsonl')) continue;
         const file = path.join(abs, f);
+        const normalized = file.replace(/\\/g, '/');
+        if (seen.has(normalized.toLowerCase())) continue;
+        seen.add(normalized.toLowerCase());
         const st = fs.statSync(file);
         out.push({
-          runner: adapter.id,
+          runner: adapterForSource(file, adapters)?.id ?? adapter.id,
           project: projectDir, sessionId: f.replace(/\.jsonl$/, ''),
-          file: file.replace(/\\/g, '/'), dir: path.join(abs, f.replace(/\.jsonl$/, '')).replace(/\\/g, '/'),
+          file: normalized, dir: path.join(abs, f.replace(/\.jsonl$/, '')).replace(/\\/g, '/'),
           bytes: st.size, mtime: st.mtime.toISOString(),
         });
       }
@@ -276,7 +302,7 @@ export function project(mainFile, opts = {}) {
   // 按片建账（src/window.mjs）会直接把已 normalize 的一片记录递进来：此时不再 readJsonl
   // 整份源，turns 也只从片内构造。opts 为空＝原来的全量路径，逐字不变。
   const raw = opts.records ?? readJsonl(mainFile);
-  const adapter = opts.adapterId ? ADAPTERS.find((a) => a.id === opts.adapterId) : detectAdapter(raw);
+  const adapter = opts.adapterId ? ADAPTERS.find((a) => a.id === opts.adapterId) : detectAdapter(raw, mainFile);
   const records = opts.records ? raw : (adapter?.normalize ? adapter.normalize(raw) : raw);
   const stream = opts.turnRecords ?? records;
   const dir = path.join(path.dirname(mainFile), path.basename(mainFile, '.jsonl'));

@@ -11,14 +11,14 @@
      会话清单仍是根路径（同一个库）。旧单会话地址（前缀为空）也照常工作。 */
   var BASE = (location.pathname.match(/^\/s\/[^/]+/) || [''])[0];
 
-  var CW = 300;
+  var CW = 360;
   /* 列距与行距：行距＝近景盒高＋GAP_Y（槽高固定，换档只让卡矮下去，不动行位）。
      插曲道就插在宿主行下面，所以 GAP_Y 同时是"岔出线拐弯"和"汇回线拐弯"的槽。 */
   var GAP_X = 46, GAP_Y = 46, PAD = 56, RGUT = 26;
   /* 四档＝四套描述，不是同一张卡放大缩小：盒子按档换高度，字按档变大、文字按档变短。
      这四个数必须和 atlas.css 的 --ch-* 一模一样：这里是行距的依据，那里是卡片的实际高度。
      字号走世界坐标（跟 scale 一起缩），可读性靠"换更短的一层"保证。 */
-  var CH_T = { glyph: 96, far: 122, mid: 248, near: 268 };
+  var CH_T = { glyph: 130, far: 122, mid: 420, near: 490 };
   var ROW_H = CH_T.near + GAP_Y;
   /* 带高：主线行上方坐两条带——上面一条章带、下面一条阶段带，各是一张牌加一条括号。
      BAND_H=56 是阶段带沿用下来的实测值（印章档字号 32 ⇒ 牌高最坏约 38，再加括号与臂）；
@@ -339,36 +339,101 @@
      它是什么、夹在哪两步之间，不用点开就看得见（上一版只有一个破折号，读者只能问"这是什么"）。 */
   function buildFar(p) {
     var g = el('div', 'tf');
-    var badge = el('div', 'fstep');
-    badge.appendChild(el('b', '', p.step == null ? '插' : p.step));
+    var head = el('div', 'cardhead');
+    var badge = el('div', 'fstep stepbadge');
+    badge.appendChild(el('b', '', p.step == null ? '插' : pad2(p.i)));
     badge.appendChild(el('i', '', p.step == null ? (betweenShort(p) || '曲块') : '步'));
-    g.appendChild(badge);
+    head.appendChild(badge);
+    head.appendChild(el('span', 'cardmeta', '块 ' + p.i + ' · S' + p.i0));
+    head.appendChild(el('span', 'cardled'));
+    g.appendChild(head);
     // 远景先给标题（有综述就是综述，没有就是派生的状态），不拿用户原话的截段当卡面。
     g.appendChild(el('div', 'fwhat', p.gist || p.mark || (p.compacts ? '压缩' : '—')));
+    g.appendChild(el('div', 'cardfoot', p.segs + ' 段 · ' + p.tasks + ' 支'));
     return g;
   }
 
   /* 一段阶段都没写过时，从第 1 步起都是"还没划阶段"，不叫尾段——尾段是已有阶段之后的那截。 */
   function tailName() { return S.tail && S.tail.whole ? '未划阶段' : '尾段'; }
 
+  /* 标题取真人原话：目标图里能把"我说的话"基本读完整，比 20 格派生标题明了。
+     原话来自账本 `say`（最长 160 字），卡面按世界坐标可容纳字数截并带省略号；
+     没有真人原话的块照旧回落 gist/mark，不替用户编话。出处由调用方另起一行标段号。 */
+  var ASK_MAX = { mid: 42, near: 88 };
+  function askTitle(p, tier) {
+    var say = String(p.say || '').replace(/\s+/g, ' ').trim();
+    var max = ASK_MAX[tier] || 42;
+    if (!say) return { text: p.gist || p.mark || '（这块内一句人话都没有）', fromSay: false, cut: false };
+    return {
+      text: say.length > max ? say.slice(0, max) + '…' : say,
+      fromSay: true,
+      cut: say.length > max
+    };
+  }
+
+  /* 块内逐段「做了什么」：目标图里最能说明问题的一块——一眼看到这块跑了哪些段、
+     每段开了什么工具、写了几件。全部取账本已有字段（段号、titleOf 派生的 line、
+     tools / wrote / outs / errs / open），一个字都不新编；段标题去掉 Markdown 记号。 */
+  function segRows(p, limit) {
+    var rows = [];
+    for (var k = 0; k < p.segIds.length && rows.length < limit; k++) {
+      var id = p.segIds[k], n = nodeById(id);
+      if (!n) continue;
+      if (n.compact) { rows.push({ id: id, text: '压缩事件', meta: '' }); continue; }
+      var text = stripMd(n.line || n.say || n.claim || '（这一段没有一句话标题）');
+      var bits = [];
+      if (n.tools) bits.push(n.tools);
+      else if (n.calls) bits.push(n.calls + ' 次调用');
+      if (n.wrote) bits.push('写 ' + n.wrote + ' 件');
+      else if (n.outs) bits.push(n.outs);
+      if (n.errs) bits.push('⚠' + n.errs);
+      if (n.open) bits.push('留问');
+      rows.push({ id: id, text: text, meta: bits.join(' · ') });
+    }
+    return { rows: rows, total: p.segIds.length };
+  }
+
+  function buildSegs(p, limit) {
+    var wrap = el('div', 'psegs');
+    var got = segRows(p, limit);
+    got.rows.forEach(function (r) {
+      var row = el('div', 'pseg');
+      row.appendChild(el('b', 'psegid', r.id));
+      row.appendChild(el('span', 'psegtext', r.text));
+      if (r.meta) row.appendChild(el('span', 'psegmeta', r.meta));
+      row.title = r.id + ' · ' + r.text + (r.meta ? ' · ' + r.meta : '');
+      wrap.appendChild(row);
+    });
+    if (got.total > got.rows.length) {
+      wrap.appendChild(el('div', 'psegmore', '这块还有 ' + (got.total - got.rows.length) + ' 段 · 详情 ⓘ 里全列'));
+    }
+    return wrap;
+  }
+
+  function turnBits(p) {
+    return (p.t0 == null || p.t1 == null) ? '' : ' · t' + p.t0 + '–' + p.t1;
+  }
+
   /* 中景：第几步、属于哪一块、要干什么（真人原话）、解决了什么（已证增量或产物）。 */
   function buildMid(p) {
     var g = el('div', 'tm');
-    var row = el('div', 'mrow');
-    row.appendChild(el('span', 'mstep', p.step == null ? '插曲' : '第 ' + p.step + ' 步'));
-    row.appendChild(el('span', 'mblk', '块 ' + p.i + ' · ' + p.span));
-    row.appendChild(el('span', 'msent', p.sent || p.carrySent));
+    var sent = p.sent || p.carrySent || '';
+    var row = el('div', 'mrow cardhead');
+    row.appendChild(el('span', 'mstep stepbadge', p.step == null ? '插' : pad2(p.i)));
+    row.appendChild(el('span', 'cardmeta', '块 ' + p.i + ' · ' + p.span + turnBits(p)));
+    row.appendChild(el('span', 'cardled'));
     g.appendChild(row);
     if (p.step == null) g.appendChild(el('div', 'mvia', betweenText(p)));
-    var ask = el('div', 'mtitle', p.gist || (p.compacts ? '这里发生了一次自动压缩' : '（这块内一句人话都没有）'));
-    g.appendChild(ask);
-    // 出处单独占一行，不挤在标题行里：标题那两行是 22 格的满预算（见 cost.mjs 的 BLOCK_GIST_W），
-    //  inline 进去就要从摘要里吃掉几个字——摘要少字比出处少一行贵。
-    if (p.gistFrom) g.appendChild(el('div', 'msrc', '摘要取自 ' + p.gistFrom + ' 的真人原话'));
+    var ask = askTitle(p, 'mid');
+    var askEl = el('div', 'mtitle', ask.text);
+    if (ask.cut) askEl.title = '真人原话 ' + String(p.say).replace(/\s+/g, ' ').trim() + ' · 完整正文见 ' + p.read;
+    g.appendChild(askEl);
+    // 出处单独占一行，不挤在标题行里：原话摘录也要标段号，回读链不能断。
+    if (ask.fromSay) g.appendChild(el('div', 'msrc', '你说 · 据 ' + (p.sayFrom || p.from) + (ask.cut ? ' · 原话摘录' : '')));
+    else if (p.gistFrom) g.appendChild(el('div', 'msrc', '摘要取自 ' + p.gistFrom + ' 的真人原话'));
     else if (p.sum) g.appendChild(el('div', 'msrc', '模型综述 · 依据 ' + p.sumFrom));
-    // 没写综述的块：标题显示原文截断，但「待补综述」这个标注要留着（用户口径：描述还是得有）。
-    else if (p.pending) g.appendChild(el('div', 'msrc pend', '待补综述 · 标题显示原文截断，收尾时 agent 写完自动替换'));
     else if (p.gistDerived) g.appendChild(el('div', 'msrc', '无模型综述 · 标题按产物与结构生成'));
+    var pendingText = p.pending ? '待补综述 · 标题显示原文截断，收尾时 agent 写完自动替换' : '';
     g.appendChild(el('div', 'msolved', p.sum ? p.sum.done : p.solved));
     var meta = el('div', 'mmeta');
     if (p.phase != null) meta.appendChild(el('span', 'chip pphase', '阶段 ' + p.phase));
@@ -376,31 +441,45 @@
     meta.appendChild(el('span', 'lvpill lv' + p.level, LV[p.level]));
     meta.appendChild(el('span', 'chip', p.segs + ' 段 · ' + p.tasks + ' 支'));
     meta.appendChild(el('span', 'chip ' + (p.verified ? 'vf' : 'vf0'), p.verified ? '已证 ' + p.verified : '无已证'));
-    // 中景卡底只放 PRD §三 定的那三个数：等级 · 段数·支数 · 已证/无已证。
-    // ⚠ / 留问 / 岔出汇回是近景全明细的东西——插曲块还多一行 between，六个 chip 换到
-    // 第二行，卡底就多 22px 被 overflow:hidden 静默吃掉（S173 实测）。这些事实挂 title，
-    // 悬停能看，近景那一档照样全印。
+    if (p.wrote) {
+      var wc = el('span', 'chip', '写 ' + p.wrote + ' 件');
+      wc.title = (p.outs || []).join('、') || '产物见右栏';
+      meta.appendChild(wc);
+    }
+    if (p.errs) meta.appendChild(el('span', 'chip bad', '⚠ ' + p.errs));
+    if (p.open) meta.appendChild(el('span', 'chip q', '留问'));
+    if (p.pending) meta.appendChild(el('span', 'chip pend mflag', '待补综述'));
     var extra = [];
-    if (p.errs) extra.push('⚠ ' + p.errs);
-    if (p.open) extra.push('? ' + p.open);
+    if (pendingText) extra.push(pendingText);
+    if (sent) extra.unshift(sent);
     var rel = roleText(p);
     if (rel) extra.push(rel);
     if (extra.length) g.title = extra.join(' · ');
     g.appendChild(meta);
+    // 目标图里最明了的一块：块内逐段「做了什么」，取账本派生标题与工具/产物计数。
+    g.appendChild(buildSegs(p, 2));
+    // 中景 v2：状态 chip 行 → 逐段条目 → 进度条 → 底脚；顺序固定，卡片之间才对齐。
+    var mprog = el('div', 'pprogress mprogress');
+    var mlvl = Math.max(0, Math.min(3, Number(p.level) || 0));
+    for (var mq = 0; mq < 4; mq++) mprog.appendChild(el('i', mq <= mlvl ? (mq === 2 ? 'mid' : 'on') : ''));
+    g.appendChild(mprog);
+    g.appendChild(el('div', 'cardfoot', '依据 ' + (p.gistFrom || p.sumFrom || p.from || '—') + ' · S' + (p.i0 == null ? '?' : p.i0) + '–' + (p.i1 == null ? '?' : p.i1)));
     return g;
   }
   /* 近景：原来的全明细（逐条已证增量、回合、锚点入口）都在这档。 */
   function buildNear(p) {
     var g = el('div', 'tn');
-    var row = el('div', 'prow');
-    row.appendChild(el('span', 'pnum', p.step == null ? '插曲' : '步 ' + pad2(p.i)));
-    row.appendChild(el('span', 'pseg', p.span));
-    row.appendChild(el('span', 'prng', p.step == null ? betweenShort(p) : (p.sent || p.carrySent)));
-    row.appendChild(el('span', 'pturn', 't' + p.t0 + '–' + p.t1));
+    var row = el('div', 'prow cardhead');
+    row.appendChild(el('span', 'pnum stepbadge', p.step == null ? '插' : pad2(p.i)));
+    row.appendChild(el('span', 'cardmeta', '块 ' + p.i + ' · ' + p.span + turnBits(p) + ' · 第 ' + p.i + ' 句'));
+    row.appendChild(el('span', 'cardled'));
     if (p.compacts) row.appendChild(el('span', 'pcomp', '⟲' + p.compacts));
     g.appendChild(row);
 
-    g.appendChild(el('div', 'ptitle', p.gist || p.mark || (p.compacts ? '这里发生了一次自动压缩' : '（这一块没有标题）')));
+    var ask = askTitle(p, 'near');
+    var askEl = el('div', 'ptitle', ask.text);
+    if (ask.cut) askEl.title = '真人原话 ' + String(p.say).replace(/\s+/g, ' ').trim() + ' · 完整正文见 ' + p.read;
+    g.appendChild(askEl);
     g.appendChild(el('div', 'psolved', p.solved + (p.solvedFrom && p.solvedFrom !== 'outs' ? '（' + p.solvedFrom + ' 已证）' : '')));
 
     var meta = el('div', 'pmeta');
@@ -412,6 +491,11 @@
     meta.appendChild(el('span', 'chip', p.segs + ' 段'));
     meta.appendChild(el('span', 'chip', p.tasks + ' 支' + (p.heads ? ' · 起 ' + p.heads + ' 头' : '')));
     meta.appendChild(el('span', 'chip ' + (p.verified ? 'vf' : 'vf0'), p.verified ? '已证 ' + p.verified + '/' + p.segs : '无已证'));
+    if (p.wrote) {
+      var wc = el('span', 'chip', '写 ' + p.wrote + ' 件');
+      wc.title = (p.outs || []).join('、') || '产物见右栏';
+      meta.appendChild(wc);
+    }
     if (p.pending) meta.appendChild(el('span', 'chip pend', '待补综述'));
     // 计数行里的决策/排除/规则：每个数都是块内已证增量按 move 数的，不是估的
     if (p.decisions) meta.appendChild(el('span', 'chip', '⚖ ' + p.decisions));
@@ -423,6 +507,37 @@
     var link = roleText(p);
     if (link) meta.appendChild(el('span', 'chip link', link));
     g.appendChild(meta);
+    // 目标图的另一处可取：块内逐段「做了什么」——近景给三条，多的在右栏全列。
+    g.appendChild(buildSegs(p, 3));
+
+    // 近景补充：阶段/章归属、完成度、已证增量摘要、原文依据标记、分段进度。
+    // 数字都来自账本已有字段，不另造结论；细节继续进 title。
+    var belong = el('div', 'pbelong');
+    belong.appendChild(el('span', 'pk', '阶段 / 章归属'));
+    var phName = p.phase == null ? (p.isTail ? tailName() : '未划阶段') : ('阶段 ' + pad2(p.phase));
+    var chName = p.chapter == null ? '未分章' : ('章 ' + pad2(p.chapter));
+    belong.appendChild(el('span', 'pv', phName + ' · ' + chName + ' · 完成度 ' + LV[p.level]));
+    g.appendChild(belong);
+
+    var prove = el('div', 'pprove');
+    prove.appendChild(el('span', 'pk', '已证增量摘要'));
+    var firstClaim = (p.lines || [])[0];
+    var proveText = firstClaim
+      ? (firstClaim.id + ' · ' + (firstClaim.text || ''))
+      : '无已证 · 标题为原文摘录，本块尚无已证结论';
+    prove.appendChild(el('span', 'pv', proveText));
+    g.appendChild(prove);
+
+    var ev = el('div', 'pevidence');
+    ev.appendChild(el('span', 'pk', '原文依据标记'));
+    var src = ask.fromSay ? (p.sayFrom || p.from || '—') : (p.gistFrom || p.sumFrom || p.from || '—');
+    ev.appendChild(el('span', 'pv', '依据 ' + src + (ask.fromSay ? ' · 真人原话' : '') + (p.pending ? ' · 原文截断' : '')));
+    g.appendChild(ev);
+
+    var prog = el('div', 'pprogress');
+    var lvl = Math.max(0, Math.min(3, Number(p.level) || 0));
+    for (var q = 0; q < 4; q++) prog.appendChild(el('i', q <= lvl ? (q === 2 ? 'mid' : 'on') : ''));
+    g.appendChild(prog);
 
     var claims = el('div', 'claims');
     if (p.lines.length) {
@@ -451,6 +566,7 @@
       showPart(p);
     });
     foot.appendChild(info);
+    foot.appendChild(el('span', 'pfootmeta', '依据 ' + src + ' · S' + (p.i0 == null ? '?' : p.i0) + '–' + (p.i1 == null ? '?' : p.i1)));
     g.appendChild(foot);
     return g;
   }
@@ -1402,7 +1518,7 @@
 
   /* B3：正文按需读。点一次 → 服务端现读源 JSONL → 回来就显示；再点只是收起。
      这里不写任何缓存，也不把正文塞进 data.json：源日志仍是唯一副本。 */
-  function bodyBlock(id, host, btn) {
+  function bodyBlock(id, host, btn, after) {
     // 按钮文案由调用方用 data-label 定（块上是「查看原文」、段上是「展开正文」），
     // 展开态统一叫「收起原文」——这里写死一种叫法会让另一处说谎。
     var label = (btn && btn.dataset.label) || '展开正文';
@@ -1415,7 +1531,7 @@
       return;
     }
     if (btn) { btn.disabled = true; btn.textContent = '读取中…'; }
-    fetch(BASE + '/body?seg=' + encodeURIComponent(id) + '&max=4000', { cache: 'no-store' })
+    fetch(BASE + '/body?seg=' + encodeURIComponent(id) + '&max=4000' + (Number.isInteger(after) && after >= 0 ? '&after=' + after : ''), { cache: 'no-store' })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
       .then(function (t) {
         var body = el('pre', 'ibody');
@@ -1522,6 +1638,7 @@
     inspbody.appendChild(factRow('回合', 't' + (n.t0 || 0) + '–' + (n.t1 || 0) + ' · ' + (n.turns || 0) + ' 回合'));
     inspbody.appendChild(factRow('调用', (n.calls || 0) + ' 次 · 往返 ' + (n.rt || 0).toLocaleString() + 't · 路由卡 ' + (n.card || 0) + 't'));
     inspbody.appendChild(factRow('锚点', n.anchor || '—'));
+    if (Number.isInteger(n.lineFrom) && Number.isInteger(n.lineTo)) inspbody.appendChild(factRow('源行', 'L' + n.lineFrom + '–L' + n.lineTo));
     if (n.tools) inspbody.appendChild(factRow('工具', n.tools));
     if (n.outs) inspbody.appendChild(factRow('落地物', n.outs));
 
@@ -1909,6 +2026,41 @@
     }
 
     var spec = p.segIds.length > 1 ? (p.segIds[0] + '-' + p.segIds[p.segIds.length - 1]) : (p.segIds[0] || p.from);
+
+    // 一块里常有好几段（一次提问之后 Agent 连着干了很多步）：这里逐段列出来，
+    // 免得整块只剩一句开头就看不到下文。切块口径不变——段不是步，点开只是换到段详情。
+    if (p.segIds.length > 1) {
+      inspbody.appendChild(sec('这块里的 ' + p.segIds.length + ' 段'));
+      var segList = el('div', 'isegs');
+      p.segIds.forEach(function (id) {
+        var n = nodeById(id);
+        if (!n) return;
+        if (n.compact) {
+          segList.appendChild(el('div', 'isegrow compact', '压缩事件 · ' + id));
+          return;
+        }
+        var row = el('div', 'isegrow');
+        var idBtn = el('button', 'isegid', id);
+        idBtn.type = 'button';
+        idBtn.title = '看这一段的事实与原文入口（不改变块的编号）';
+        idBtn.addEventListener('click', function () { selectSeg(id); });
+        row.appendChild(idBtn);
+        var box = el('div', 'isegtxt');
+        box.appendChild(el('div', 'isegline', stripMd(n.line || n.say || n.claim || '（这一段没有一句话标题）')));
+        var meta = [];
+        if (n.ts) meta.push(n.ts + (n.tsEnd && n.tsEnd !== n.ts ? '–' + n.tsEnd : ''));
+        meta.push(n.files && n.files.length
+          ? '动了' + kindList(n.files).join('、') + '（' + n.files.length + ' 个文件）'
+          : n.wrote ? '写出 ' + n.wrote + ' 件' : '只读/运行');
+        if (n.errs) meta.push('⚠' + n.errs);
+        if (n.open) meta.push('留问');
+        box.appendChild(el('div', 'isegmeta', meta.join(' · ')));
+        row.appendChild(box);
+        segList.appendChild(row);
+      });
+      inspbody.appendChild(segList);
+    }
+
     inspbody.appendChild(sec('原文'));
     var bodyHost = el('div', 'ibodyhost');
     var bb = el('button', 'ibtn primary', '查看原文');
@@ -2215,14 +2367,33 @@
     liveEl.textContent = text;
     liveEl.title = tip || text;
     liveEl.className = 'live ' + (ok ? 'ok' : 'bad') + (refreshing ? ' refreshing' : '');
+    var head = liveEl.closest('header');
+    if (head) head.classList.toggle('read-failed', !ok);
+    if (!ok) {
+      liveEl.setAttribute('role', 'button');
+      liveEl.setAttribute('tabindex', '0');
+      liveEl.setAttribute('aria-label', text + '，点击重试');
+    } else {
+      liveEl.removeAttribute('role');
+      liveEl.removeAttribute('tabindex');
+      liveEl.removeAttribute('aria-label');
+    }
   }
 
   /* 后台正在重算时，这行换成转圈＋「正在更新最新信息」；算完回到「已同步 · 落后 N 秒」。
      圈是 CSS 画的，不吃点击，前台交互一刻不停（PRD-refresh）。 */
   function liveSync(m) {
-    var rf = !!(m && m.refreshing);
-    live(rf ? '正在更新最新信息' : freshLine(m), true, freshTitle(m), rf);
+    var f = (m && m.freshness) || {};
+    var failed = !!(f.error || ['failed', 'source-unreadable', 'worker-failed'].indexOf(f.state) >= 0);
+    var stale = f.state === 'stale';
+    var rf = !!(m && m.refreshing) && !failed && !stale;
+    if (failed || stale) {
+      var label = f.state === 'source-unreadable' ? '源不可读' : (f.state === 'worker-failed' ? '后台失败' : (stale ? '缓存已过期' : '读取失败'));
+      live(label + ' · 点此重试', false, freshTitle(m), false);
+    } else live(rf ? '正在更新最新信息' : freshLine(m), true, freshTitle(m), rf);
   }
+  liveEl.addEventListener('click', function () { if (liveEl.classList.contains('bad')) poll(true); });
+  liveEl.addEventListener('keydown', function (e) { if (liveEl.classList.contains('bad') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); poll(true); } });
 
   /* 这段画布的身份：谁（runner）、哪个模型、在哪、哪段会话、什么时候、正文有没有归档。
      一张画布只服务一段会话，这几格就是把「哪段」钉在屏幕上，看错图之前先看错这里。 */
@@ -2326,6 +2497,22 @@
     renderMeters();
     renderWho(v);
 
+    if (first && !S.sel) {
+      var params = new URLSearchParams(location.search);
+      var askedSeg = params.get('seg') || '';
+      var askedLine = +params.get('line');
+      var hit = askedSeg && S.idx[askedSeg] != null ? v.nodes[S.idx[askedSeg]]
+        : Number.isInteger(askedLine) && askedLine > 0 ? v.nodes.find(function (n) { return askedLine >= n.lineFrom && askedLine <= n.lineTo; }) : null;
+      if (hit) {
+        selectSeg(hit.id);
+        if (Number.isInteger(askedLine) && askedLine >= hit.lineFrom && askedLine <= hit.lineTo) {
+          var bodyHost = inspbody.querySelector('.ibodyhost');
+          var bodyBtn = bodyHost && bodyHost.previousElementSibling;
+          if (bodyHost && bodyBtn) bodyBlock(hit.id, bodyHost, bodyBtn, askedLine - 1);
+        }
+      }
+    }
+
     if (S.sel) {
       if (S.sel.kind === 'seg' && !S.idx[S.sel.id]) S.sel = null;
       if (S.sel.kind === 'part' && !S.parts.some(function (q) { return q.from === S.sel.from; })) S.sel = null;
@@ -2347,12 +2534,19 @@
   /* 「已同步」这行只留最要紧的两段；完整构建时间放在悬停提示里，
      证明它离源有多远：N＝取数时源最后写入与账本构建之差。 */
   function freshLine(m) {
+    var f = (m && m.freshness) || {};
+    if (f.error || ['failed', 'source-unreadable', 'worker-failed'].indexOf(f.state) >= 0) {
+      return f.state === 'source-unreadable' ? '源不可读' : (f.state === 'worker-failed' ? '后台失败' : '读取失败');
+    }
+    if (f.state === 'stale') return '缓存已过期';
     if (typeof m.lagSec === 'number') return '已同步 · 落后 ' + m.lagSec + ' 秒';
-    if ('lagSec' in m) return '已同步 · 源不可读';
+    if ('lagSec' in m) return '源不可读';
     return '已同步';
   }
   function freshTitle(m) {
-    return '已同步 · 账本构建 ' + localWhen(m.builtAt || m.built)
+    var f = (m && m.freshness) || {};
+    if (f.error) return (f.error.message || '读取失败') + (f.generatedAt ? ' · ' + localWhen(f.generatedAt) : '') + (f.lastSuccessAt ? ' · 上次成功 ' + localWhen(f.lastSuccessAt) : '');
+    return freshLine(m) + ' · 账本构建 ' + localWhen(m.builtAt || m.built)
       + (typeof m.lagSec === 'number' ? ' · 落后 ' + m.lagSec + ' 秒' : ('lagSec' in m ? ' · 源不可读' : ''));
   }
 
@@ -2365,10 +2559,37 @@
     return (d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
   }
 
-  function poll() {
-    fetch(BASE + '/data.json', { cache: 'no-store' })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+  var pollTimer = null, pollBusy = false;
+  function poll(force) {
+    if (pollBusy) return;
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    pollBusy = true;
+    fetch(BASE + '/data.json' + (force ? '?force=1' : ''), { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) return r.json().then(function (d) {
+          var f = d && d.freshness || {};
+          var error = new Error((f.error && f.error.message) || ('HTTP ' + r.status));
+          error.freshness = f;
+          throw error;
+        });
+        return r.json();
+      })
       .then(function (v) {
+        var f = v.freshness || (v.meta && v.meta.freshness) || {};
+        var failed = !!(f.error || ['failed', 'source-unreadable', 'worker-failed'].indexOf(f.state) >= 0);
+        // 失败优先于 building：保留旧图；从未成功时更新骨架，不能无限转圈。
+        if (failed) {
+          liveSync(v.meta || { freshness: f });
+          if (!S.v) {
+            var bs = document.getElementById('bootskel');
+            if (bs) {
+              var bl = bs.querySelector('.bslabel'), bh = bs.querySelector('.bshint');
+              if (bl) bl.textContent = (f.state === 'source-unreadable' ? '来源不可读' : '账本读取失败') + ' · 点右上角状态重试';
+              if (bh) { bh.textContent = (f.error && f.error.message) || '后台暂时无法生成视图'; bh.hidden = false; }
+            }
+          }
+          return;
+        }
         // 未建账会话：后台正在建账（PRD-load）。骨架先顶着，不 adopt 空图；建完自动换真视图。
         if (v.meta && v.meta.building) {
           var bs = document.getElementById('bootskel');
@@ -2387,16 +2608,23 @@
         if (!S.v) adopt(v, true);
         else adopt(v, false);
       })
-      .catch(function () {
-        live('离线 · 4 秒后重试', false);
+      .catch(function (e) {
+        if (e.freshness) {
+          liveSync({ freshness: e.freshness });
+          var f = e.freshness;
+          live((f.state === 'source-unreadable' ? '源不可读' : (f.state === 'worker-failed' ? '后台失败' : '读取失败'))
+            + ' · ' + (f.error && f.error.message || '服务暂时不可达')
+            + (f.generatedAt ? ' · ' + localWhen(f.generatedAt) : '')
+            + (f.lastSuccessAt ? ' · 上次 ' + localWhen(f.lastSuccessAt) : '') + ' · 点此重试', false, freshTitle({ freshness: f }));
+        } else live('离线 · 点此重试', false, e.message);
         var bs = document.getElementById('bootskel');
         if (bs && !S.v) {
           var l = bs.querySelector('.bslabel'), h = bs.querySelector('.bshint');
-          if (l) l.textContent = '账本一时读不到，4 秒后重试…';
-          if (h) h.hidden = true;
+          if (l) l.textContent = '账本一时读不到 · 点右上角状态重试';
+          if (h) { h.textContent = e.message; h.hidden = false; }
         }
       })
-      .then(function () { setTimeout(poll, 4000); });
+      .then(function () { pollBusy = false; pollTimer = setTimeout(function () { poll(false); }, 4000); });
   }
 
   /* 视口变了才重选列数：这是唯一允许整张图重排的入口（缩放不重排）。
@@ -2488,6 +2716,12 @@
     var tt = el('div', 'ltt');
     tt.appendChild(el('span', 't', s.title));
     if (s.id === current) tt.appendChild(el('span', 'chip', '本页'));
+    var mm = s.mistakes;
+    if (mm && (Number(mm.pending || 0) + Number(mm.guarded || 0) + Number(mm.errors24h || 0) > 0)) {
+      var mchip = el('span', 'chip mdot', '错题 ' + (Number(mm.pending || 0) + Number(mm.guarded || 0)));
+      mchip.title = '待补修法 ' + (mm.pending || 0) + ' · 24h ' + (mm.errors24h || 0);
+      tt.appendChild(mchip);
+    }
     if (unbuilt) tt.appendChild(el('span', 'chip orgnone', '未导入'));
     var o = s.organize;
     if (o && o.level !== 'none') {
@@ -2689,16 +2923,26 @@
       + '绿点＝最后写入 ≤' + v.liveMin + ' 分钟 · 点分组名可展开/收起 · 拖右边缘可收成一列状态灯';
   }
 
-  function libPull() {
-    fetch(BASE + '/sessions.json', { cache: 'no-store' })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+  var libBusy = false;
+  function libPull(force) {
+    if (libBusy) return;
+    libBusy = true;
+    clearTimeout(S.lib.timer);
+    fetch(BASE + '/sessions.json' + (force ? '?force=1' : ''), { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) return r.json().then(function (d) { throw new Error((d && d.freshness && d.freshness.error && d.freshness.error.message) || ('HTTP ' + r.status)); }); return r.json(); })
       .then(function (v) { S.lib.v = v; renderLib(); })
       .catch(function (e) {
-        if (S.lib.v) return;
-        libBody.textContent = '';
-        libBody.appendChild(el('div', 'libempty', '会话清单读不到：' + e.message));
+        if (S.lib.v) renderLib();
+        else {
+          libBody.textContent = '';
+          libBody.appendChild(el('div', 'libempty', '会话清单读不到：' + e.message));
+        }
+        libFoot.textContent = '清单读取失败 · ' + e.message + ' · 已保留上次数据';
+        var retry = el('button', '', '重试'); retry.type = 'button';
+        retry.addEventListener('click', function () { libPull(true); });
+        libFoot.appendChild(retry);
       })
-      .then(function () { S.lib.timer = setTimeout(libPull, 15000); });
+      .then(function () { libBusy = false; S.lib.timer = setTimeout(function () { libPull(false); }, 15000); });
   }
 
   libFind.addEventListener('input', function () { S.lib.q = libFind.value; renderLib(); });

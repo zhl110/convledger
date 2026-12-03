@@ -5,21 +5,21 @@
 // 新增一家宿主是加一行配置，不是改代码；升级宿主改 out/host-caps.json 覆盖，也不用动代码。
 //
 // 通道只有五档，语义由工具定，宿主只能填自己是哪档：
-//   plugin          由插件／钩子层自己开会话派活（agent 完全不用管，最可靠）
+//   plugin          由插件／钩子层自己派工具后台循环（agent 完全不用管，最可靠）
 //   session         独立后台会话（agent 用宿主的工具开，不占当前上下文）
 //   subagent-async  异步子代理，派完就走（占进程不占上下文，次好）
 //   subagent-sync   同步子代理（会堵住主线——默认不给，除非表里显式写）
 //   none            什么都不做（诚实；欠项留到下一轮，agent 直接结束本轮也是正确结果）
 //
 // 【状态单一源】status / gaps 是「这家现在验到哪一步」的机器可读答案。
-// HOSTS.md 一页表与每家节状态行、SKILL 实证边界、README 都跟它对齐（selftest 钉住）。
+// 命令手册 一页表与每家节状态行、SKILL 实证边界、README 都跟它对齐（selftest 钉住）。
 // CHANGELOG / NOTES / 旧 PRD 里的「未实测」是当时的结论，历史留痕不改，不许当现状转述。
 //
 // 【防再犯 · 2026-11-13】派活工具名不能凭印象写：WorkBuddy 曾照抄 Qoder 的
 // create_chat_session、Claude Code 曾写 Task，两次都是「模型根本没有这个按钮」的空指令，
 // 不报错、不崩溃，只表现成主线被占或活没派出去。所以本表每个可用档都带 evidence（出处），
 // 证伪过的入口进 BAD_TOOLS，dispatchFor 命中时直接改成「不派」而不是再发一次空指令。
-// 复盘与铁律见 tool/HOSTS.md「派活入口必须先核实」一节。
+// 复盘与铁律见命令手册「派活入口必须先核实」一节。
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -32,7 +32,7 @@ export const CHANNEL_LABEL = {
   none: '不派（诚实留欠）',
 };
 
-/** 状态只有三档，与 HOSTS.md 的口径一致。gaps 写「还差哪一段没单独取证」，不许含糊成「完全完美」。 */
+/** 状态只有三档，与 命令手册 的口径一致。gaps 写「还差哪一段没单独取证」，不许含糊成「完全完美」。 */
 export const STATUS = { verified: '已验证', partial: '部分验证', untested: '未实测' };
 
 /** 默认表：只写「真机验证过」或「按形状推断并注明未实测」，不许写「已适配」。
@@ -50,14 +50,21 @@ export const DEFAULT_CAPS = {
     gaps: [],
     verified: '真机（派过并留痕）',
   },
+  'qoder-cn': {
+    channel: 'none',
+    evidence: 'Qoder CN 0.5.21 真机：2026-11-28 PreCompact / PostCompact / SessionStart / PreToolUse / PostToolUse 均 exit 0；2026-11-29 Stop 与模型后端 closeout --auto 真机执行，当前会话成功写入 29 项且 failures 为空。未接模型时的独立后台会话派活仍无证据，按「不派」处理',
+    status: 'partial',
+    gaps: ['未接模型时的独立后台会话派活未实测，继续保持 none'],
+    verified: '真机实测：2026-11-28 Qoder CN 0.5.21 压缩边界、SessionStart 注入与 PreToolUse / PostToolUse 投递；2026-11-29 Stop 与模型后端 closeout --auto 执行，当前会话写入综述 4 块、sync 23 单元与阶段 2 段',
+  },
   workbuddy: {
     channel: 'subagent-async',
     tool: 'Agent',
     asyncParam: 'run_in_background: true',
-    evidence: 'WorkBuddy 的 Agent 工具支持 run_in_background:true；真机 2026-11-12 后台子代理在回合结束后存活 154 秒并写出文件（HOSTS.md）',
+    evidence: 'WorkBuddy 的 Agent 工具支持 run_in_background:true；真机 2026-11-12 后台子代理在回合结束后存活 154 秒并写出文件；2026-11-28 5.11.3 真机 SessionStart 注入 426 tok（hook-probe.jsonl c7d6eb7c，brief 文本出现在宿主上下文），PostToolUse 载荷进 hook-inputs（exitCode/sandboxDenied 等）',
     status: 'verified',
-    gaps: ['brief 注入未单独取证'],
-    verified: '真机实测 2026-11-12：回合结束后存活 154 秒并写出文件，未随回合回收',
+    gaps: [],
+    verified: '真机实测：2026-11-12 回合结束后子代理存活 154 秒并写出文件；2026-11-28 WorkBuddy 5.11.3 SessionStart brief 注入与 PostToolUse 投递均取到真机留痕',
   },
   'claude-code': {
     // 2.1.x 里派子代理的工具叫 Agent，不是 Task：这个版本的 Task 是
@@ -74,11 +81,11 @@ export const DEFAULT_CAPS = {
   opencode: {
     channel: 'plugin',
     via: 'hooks/opencode-plugin.js',
-    api: 'ctx.session.create → switchModel/switchAgent → prompt',
-    evidence: '@opencode/plugin 2.x 的 Plugin.define({id, setup(ctx)})；真机 session.execution.succeeded → ctx.session.create 后台会话 257 条消息、末条 outcome:succeeded（HOSTS.md）',
+    api: 'model-policy --json → detached convledger closeout',
+    evidence: '@opencode/plugin 2.x 的 Plugin.define({id, setup(ctx)})；插件事件与 compaction 注入已有真机留痕，2026-11-28 后台入口改为 ConvLedger 自身 closeout，不再复制宿主会话模型',
     status: 'verified',
-    gaps: ['重复派活闸门的新插件要重启 OpenCode 常驻 service 才加载'],
-    verified: '真机跑通 2026-11-13：插件 ready / compaction 注入 / dispatch-bg 派活全有留痕；后台 worker 会话 257 条消息、末条 outcome succeeded，欠项 1446→25。同轮曾成对重复派（service 与 TUI 各加载一份插件），已改落盘分桶闸门；新插件装好后需重启 OpenCode 才加载',
+    gaps: ['2026-11-28 免费模型策略插件已落盘；常驻 service 需重启后才有 dispatch-backend 真机留痕'],
+    verified: '真机跑通 2026-11-13：插件 ready / compaction 注入 / 宿主后台会话实跑均有留痕；2026-11-28 已用 selftest 验证模型策略闸门与自身 closeout 派发，常驻 service 的新实例尚未重启取证',
   },
   codex: {
     channel: 'none',
@@ -90,7 +97,7 @@ export const DEFAULT_CAPS = {
 };
 
 /** 已证伪的派活入口：host + tool 精确匹配。命中就不发指令，改为诚实留欠。
- *  加一条之前先在 HOSTS.md 写清「哪个版本、真实入口是什么、真机证据」。 */
+ *  加一条之前先在 命令手册 写清「哪个版本、真实入口是什么、真机证据」。 */
 export const BAD_TOOLS = [
   {
     host: 'claude-code', tool: 'Task',
@@ -165,13 +172,13 @@ export function dispatchFor(runner, caps) {
   const blocked = capBlockReason(caps, runner);
   if (blocked) {
     return `**直接结束本轮，什么都不做**——这家登记的派活入口不可用（${blocked}）；`
-      + '别在本对话里换写法重试，先跑 convledger caps 核实工具名并真机跑一轮，欠项留到下一轮再提。';
+      + '别在本对话里换写法重试，先按 命令手册 核实工具名并真机跑一轮，欠项留到下一轮再提。';
   }
   const c = capOf(caps, runner);
   if (c.channel === 'plugin') {
-    // 这一档 agent 什么都别做：插件在 execution.succeeded 时就自己开了后台会话。
+    // 这一档 agent 什么都别做：插件在 execution.succeeded 时自己派 ConvLedger 后台循环。
     // 再让 agent 派一次，只会多开一段重复的会话。
-    return '**这一家由插件自己派活，你不必做任何事**——收尾与补账已由宿主插件开后台会话处理。不要在本对话里处理欠项，也不要另开子代理。';
+    return '**这一家由插件自己派活，你不必做任何事**——收尾与补账已由宿主插件交给 ConvLedger 后台循环处理。不要在本对话里处理欠项，也不要另开子代理。';
   }
   if (c.channel === 'session') {
     const reuse = c.reuse ? `先跑 \`${c.reuse}\` 看 worker id：有就 ${c.inspect || '确认'}可用、用 ${c.continue} 续派；` : '';

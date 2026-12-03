@@ -7,13 +7,17 @@ export function lessonsOf(storeDir, { limit = 20 } = {}) {
   const v = readView(storeDir);
   const sums = readSummaries(storeDir);
   const rows = [];
+  const stale = [];
   for (const [key, e] of Object.entries(sums.blocks ?? {})) {
     const lesson = String(e?.lesson ?? '').trim();
     if (!lesson) continue;
     const block = v.steps.find((s) => String(s.i) === String(key));
     if (!block) continue;
     // 块内容变了（hash 不符）旧综述就失效，那时的经验不该挂到新内容上。
-    if (e.hash && e.hash !== blockHash(block, v.nodes)) continue;
+    if (e.hash && e.hash !== blockHash(block, v.nodes)) {
+      stale.push({ block: block.i, step: block.step, hash: e.hash, currentHash: blockHash(block, v.nodes) });
+      continue;
+    }
     rows.push({
       block: block.i,
       step: block.step,
@@ -25,5 +29,5 @@ export function lessonsOf(storeDir, { limit = 20 } = {}) {
     });
   }
   rows.sort((a, b) => (b.step ?? -1) - (a.step ?? -1) || b.block - a.block);
-  return { total: rows.length, rows: limit > 0 ? rows.slice(0, limit) : rows };
+  return { total: rows.length, rows: limit > 0 ? rows.slice(0, limit) : rows, stale, staleCount: stale.length };
 }

@@ -21,6 +21,7 @@ const CACHE_VERSION = 2;
 
 export const SOURCE_LABELS = {
   qoder: 'Qoder',
+  'qoder-cn': 'Qoder CN',
   'claude-code': 'Claude Code',
   workbuddy: 'WorkBuddy',
   opencode: 'OpenCode',
@@ -29,6 +30,7 @@ export const SOURCE_LABELS = {
 
 const REASON = {
   qoder: '宿主日志里 token 字段全为 0：Qoder 只上报 credits 与上下文占用率',
+  'qoder-cn': '宿主日志里 token 字段全为 0：Qoder CN 只上报 credits 与上下文占用率',
   codex: 'rollout 里没有 token_count 事件：这版 Codex 没有上报 token',
   opencode: 'OpenCode 库不可读（需要 Node ≥22.5 的 node:sqlite）',
 };
@@ -52,12 +54,16 @@ const probeFile = (root) => (process.env.CONVLEDGER_HOOK_LOG || path.join(path.d
 
 const roots = () => {
   const home = homeOf();
+  const qoderCn = (process.env.QODER_CN_CONFIG_DIR || `${home}/.qoder-cn`).replace(/\\/g, '/');
   return {
     qoder: process.env.CONVLEDGER_QODER_ROOT || `${home}/.qoder/projects`,
+    'qoder-cn': process.env.CONVLEDGER_QODER_CN_ROOT || `${qoderCn}/projects`,
     'claude-code': process.env.CONVLEDGER_CLAUDE_ROOT || `${home}/.claude/projects`,
     workbuddy: process.env.CONVLEDGER_WORKBUDDY_ROOT || `${home}/.workbuddy/projects`,
   };
 };
+
+const qoderFamily = (host) => host === 'qoder' || host === 'qoder-cn';
 
 /** 一层目录里的会话文件；Qoder 的 subagents 子目录归到父会话（同一段对话的用量）。 */
 function hostFiles(host) {
@@ -78,7 +84,7 @@ function hostFiles(host) {
       mains.push(file);
       out.push({ host, file, session: f.name.slice(0, -6) });
     }
-    if (host === 'qoder' && mains.length) {
+    if (qoderFamily(host) && mains.length) {
       const parent = path.basename(mains[0], '.jsonl');
       let subs = [];
       try { subs = fs.readdirSync(path.join(dir, 'subagents'), { withFileTypes: true }); } catch { /* 没有子代理目录 */ }
@@ -157,7 +163,7 @@ function addCall(acc, call, toolCount) {
 
 /** 一条记录里的 convledger 调用数：命令/参数里出现 convledger 就算用本工具。 */
 function convledgerCalls(host, j) {
-  if (host === 'qoder' || host === 'claude-code') {
+  if (qoderFamily(host) || host === 'claude-code') {
     const c = j.message && j.message.content;
     if (!Array.isArray(c)) return 0;
     return c.filter((b) => b && b.type === 'tool_use' && /convledger/i.test(JSON.stringify(b.input || {}))).length;
@@ -171,7 +177,7 @@ function convledgerCalls(host, j) {
 
 /** 人类回合边界：只认真人输入，工具结果/系统提醒不算新回合。 */
 function isHuman(host, j) {
-  if (host === 'qoder') return j.type === 'user' && !!j.humanInput;
+  if (qoderFamily(host)) return j.type === 'user' && !!j.humanInput;
   if (host === 'claude-code') {
     if (j.type !== 'user' || j.isSidechain) return false;
     if (j.toolUseResult) return false;
@@ -193,10 +199,10 @@ function isHuman(host, j) {
 function parseLine(host, line, acc) {
   if (!line) return;
   // 人回合边界不一定带 usage，先按宿主特征认出来；其余行仍用子串挡掉九成无关行。
-  const humanHint = host === 'qoder' ? line.includes('"humanInput"')
+  const humanHint = qoderFamily(host) ? line.includes('"humanInput"')
     : host === 'claude-code' ? (line.includes('"type":"user"') || line.includes('"type": "user"'))
       : host === 'workbuddy' ? (line.includes('"role":"user"') || line.includes('"role": "user"')) : false;
-  const usageHint = host === 'qoder' ? line.includes('"usage"')
+  const usageHint = qoderFamily(host) ? line.includes('"usage"')
     : host === 'claude-code' ? line.includes('"usage"')
       : host === 'workbuddy' ? line.includes('"rawUsage"')
         : host === 'codex' ? (line.includes('"token_count"') || line.includes('"session_meta"')) : false;
@@ -205,7 +211,7 @@ function parseLine(host, line, acc) {
   let j;
   try { j = JSON.parse(line); } catch { return; }
   if (isHuman(host, j)) { finishTurn(acc); return; }
-  if (host === 'qoder') {
+  if (qoderFamily(host)) {
     const u = j.usage || (j.message && j.message.usage);
     const tools = convledgerCalls(host, j);
     if (!u) { markTool(acc, tools); return; }
@@ -697,7 +703,7 @@ export function usageReport(root, { force = false } = {}) {
   let dirty = false;
   const errors = [];
   const entries = [
-    ...hostFiles('qoder'), ...hostFiles('claude-code'), ...hostFiles('workbuddy'), ...codexFiles(),
+    ...hostFiles('qoder'), ...hostFiles('qoder-cn'), ...hostFiles('claude-code'), ...hostFiles('workbuddy'), ...codexFiles(),
   ];
   for (const e of entries) {
     const prev = force ? null : cache.files[e.file];
@@ -721,7 +727,7 @@ export function usageReport(root, { force = false } = {}) {
   const attr = attributeUsage(merged, injections, internalSet);
 
   // 宿主级汇总：没有 token 的源一律 tokens=null，不当 0。
-  const sourceIds = ['qoder', 'claude-code', 'workbuddy', 'opencode', 'codex'];
+  const sourceIds = ['qoder', 'qoder-cn', 'claude-code', 'workbuddy', 'opencode', 'codex'];
   const sources = sourceIds.map((id) => {
     const rows = merged.filter((r) => r.host === id);
     const withTokens = rows.filter((r) => r.tokensSeen);
@@ -745,7 +751,7 @@ export function usageReport(root, { force = false } = {}) {
       backgroundReal: sumCat('background'), injectionReal: sumCat('injection'), turnReal: sumCat('turns'), ordinaryReal: sumCat('ordinary'),
       contextPeak: rows.reduce((a, r) => Math.max(a, Number(r.ratio) || 0), 0),
       toolNote: id === 'opencode' ? '只有会话级累计：后台会话可整段归因，普通会话无法按调用归因'
-        : id === 'qoder' ? 'token 未上报：工具归因只能给 credits'
+        : qoderFamily(id) ? 'token 未上报：工具归因只能给 credits'
           : id === 'codex' ? '无 token_count：有回合结构但无用量' : null,
       lastWriteAt: lastMs ? iso(lastMs) : null, reason,
     };

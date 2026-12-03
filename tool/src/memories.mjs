@@ -4,7 +4,7 @@
 //
 // 与单会话层的分工：claims 是逐段认识增量，summaries 是逐块综述，phases 是阶段括号；
 // 记忆是跨会话的第二层，每条证据都带 sid + 段锚点哈希，读时逐条复算，账本一变就失效。
-// 记忆永远不是 claim：basis 恒为 'model'，不进六条判据，永不写成 verified。
+// 记忆不是 claim：来源 basis 与证据有效性 validity 分开投影，锚点失效不覆盖来源。
 //
 // 落盘位置是 store 根的兄弟目录：out/store → out/projects/<key>/。out/ 已被
 // .gitignore 挡住——表里含会话逐字引文，永不入库。
@@ -220,10 +220,16 @@ export function collabBrief(root, projectKey, { projectMax = 2, userMax = 5, sce
   const terms = contextTerms(context);
   const out = [];
   // 项目规则是项目内约束；用户画像关键词、条目场景标签、维度兜底三路合并。
-  try { out.push(...pickCollab(readProjectMemories(root, projectKey).entries, '规则', projectMax, { core: false, dims: null, sceneSet, terms, projectKey })); }
-  catch { /* 表读不动就当没有 */ }
-  try { out.push(...pickCollab(readUserMemories(root).entries, '画像', userMax, { core: true, dims, sceneSet, terms, projectKey })); }
-  catch { /* 同上 */ }
+  try {
+    const entries = readProjectMemories(root, projectKey).entries;
+    const rows = effectiveMemoryEntries(evidenceContext(root, projectKey, entries), entries);
+    out.push(...pickCollab(rows, '规则', projectMax, { core: false, dims: null, sceneSet, terms, projectKey }));
+  } catch { /* 表读不动就当没有 */ }
+  try {
+    const entries = readUserMemories(root).entries;
+    const rows = effectiveMemoryEntries(evidenceContext(root, null, entries), entries);
+    out.push(...pickCollab(rows, '画像', userMax, { core: true, dims, sceneSet, terms, projectKey }));
+  } catch { /* 同上 */ }
   return out;
 }
 
@@ -302,6 +308,31 @@ export function buildContext(root, projects) {
     }
   }
   return { root, projects, members, bySid, projectOf, requestIndex, views: new Map(), speech: new Map() };
+}
+
+// 注入只校验证据引用的账本，不为几条画像读取全库。
+function evidenceContext(root, projectKey, entries) {
+  const refs = new Set();
+  for (const entry of entries) for (const evidence of entry.evidence ?? []) {
+    if (evidence?.sid && !evidence.rid) refs.add(`${evidence.project ?? projectKey ?? ''}\0${evidence.sid}`);
+  }
+  const ctx = { root, project: projectKey ? { key: projectKey } : null, members: [], projectOf: new Map() };
+  const names = () => fs.readdirSync(root);
+  for (const ref of refs) {
+    const [key, sid] = ref.split('\0');
+    if (!sid || sid === '.' || sid === '..' || path.basename(sid) !== sid) continue;
+    let dir = path.join(root, sid);
+    if (!fs.existsSync(dir)) {
+      const hits = names().filter((name) => name.startsWith(sid));
+      if (hits.length !== 1) continue;
+      dir = path.join(root, hits[0]);
+    }
+    const ledger = JSON.parse(fs.readFileSync(path.join(dir, 'ledger.json'), 'utf8'));
+    const id = String(ledger.sessionId ?? path.basename(dir));
+    ctx.members.push({ id, sid8: id.slice(0, 8), dir, ledger, claims: readJson(path.join(dir, 'claims.json')) ?? {}, segById: new Map((ledger.segments ?? []).map((s) => [s.id, s])) });
+    ctx.projectOf.set(id, { key });
+  }
+  return ctx;
 }
 
 export function memoryContext(root, project) {
@@ -695,11 +726,20 @@ export function putProjectMemories(root, project, entries, { rebuild = true, now
  * 把一个批次里的候选发布进记忆表：复用 G0–G5/G9 的原判据，不在这里生成一个字。
  * operationId 约定为 `pub-<batchId>`：同批重放认得出，已发布结果不会被改写。
  */
-export function publishCandidates(root, project, candidates, { operationId, now } = {}) {
+export function publishCandidates(root, project, candidates, { operationId, now, rebuild = true } = {}) {
   const entries = (candidates ?? []).map((c) => ({
     class: c.class, topic: c.topic, text: c.text, evidence: c.evidence, revises: c.revises ?? null,
   }));
-  return putProjectMemories(root, project, entries, { operationId, now });
+  return putProjectMemories(root, project, entries, { operationId, now, rebuild });
+}
+
+/** outbox 的选取：新的先处理，单次宁可少做也别把一次 --put 拖到被杀；
+ *  stuck 只有显式重试才重新排队。纯函数，方便单测。 */
+export function pickOutbox(outbox, { max = 3, includeStuck = false } = {}) {
+  return (outbox ?? [])
+    .filter((o) => o.status === 'pending' || (includeStuck && o.status === 'stuck'))
+    .sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
+    .slice(0, Math.max(1, Number(max) || 1));
 }
 
 // ── 用户表写入口（G8/G9）：画像与晋升副本 ──────────────────────────────
@@ -997,6 +1037,23 @@ export function applyFreshness(ctx, entries) {
   return { live, stale };
 }
 
+export function memoryEnvelope(entry, { freshness = [] } = {}) {
+  const basis = ['factual', 'recorded', 'claimed'].includes(entry?.basis) ? 'factual' : 'model';
+  const hasEvidence = Array.isArray(entry?.evidence) && entry.evidence.length > 0;
+  const validity = freshness.length || entry?.validity === 'stale' ? 'stale'
+    : hasEvidence && entry?.validity !== 'unverified' ? 'verified' : 'unverified';
+  return { basis, validity, evidenceCount: hasEvidence ? entry.evidence.length : 0, invalidReason: freshness.join('；') || (validity === 'unverified' ? (hasEvidence ? '显式未核验' : '无证据') : '') };
+}
+
+export const effectiveMemory = (entry) => {
+  const envelope = memoryEnvelope(entry, { freshness: entry?.stale ?? [] });
+  return envelope.validity === 'verified';
+};
+
+export function effectiveMemoryEntries(ctx, entries) {
+  return applyFreshness(ctx, entries).live.map((entry) => ({ ...entry, ...memoryEnvelope(entry) })).filter(effectiveMemory);
+}
+
 // ── 读取渲染（PRD-memory §七） ──────────────────────────────────────────
 
 const dayOf = (iso) => (iso ? String(iso).slice(0, 10) : '—');
@@ -1044,7 +1101,7 @@ function moveCounts(ctx) {
 
 const entryLine = (e) => {
   const ev = [...new Set((e.evidence ?? []).map(evidenceLabel))].join(', ');
-  return `- [${e.id}] ${e.text}（写于 ${dayOf(e.at)}；证据 ${ev || '—'}）`;
+  return `- [${e.id}] ${e.text}（basis=${memoryEnvelope(e).basis}；validity=${memoryEnvelope(e).validity}；证据 ${ev || '—'}）`;
 };
 const staleLine = (e) => `- [失效] [${e.id}] ${e.text} —— ${e.stale.join('；')}`;
 const userName = (ctx, key) => ctx.projects.find((p) => p.key === key)?.name ?? key ?? '?';
@@ -1055,7 +1112,7 @@ const userEvidenceLabel = (ctx, e) => {
 };
 const userEntryLine = (ctx, e) => {
   const ev = [...new Set((e.evidence ?? []).map((x) => userEvidenceLabel(ctx, x)))].join(' · ');
-  return `- [${e.id}] ${e.text}（写于 ${dayOf(e.at)}；来源 ${ev || '—'}）`;
+  return `- [${e.id}] ${e.text}（basis=${memoryEnvelope(e).basis}；validity=${memoryEnvelope(e).validity}；来源 ${ev || '—'}）`;
 };
 
 /** 一条记忆都没写时，`memory` 仍要如实回答「这个项目到哪了」——第二段全部工具复算。 */
@@ -1066,8 +1123,10 @@ export function memoryRead(root, project, { all = false, withUser = true, maxPer
   const uctx = userContext(root);
   const utable = readUserMemories(root);
   const ufresh = applyFreshness(uctx, utable.entries);
-  const uRules = ufresh.live.filter((e) => e.class === '规则');
-  const uImages = ufresh.live.filter((e) => e.class === '画像');
+  const projectEffective = live.map((e) => ({ ...e, ...memoryEnvelope(e) })).filter(effectiveMemory);
+  const userEffective = ufresh.live.map((e) => ({ ...e, ...memoryEnvelope(e) })).filter(effectiveMemory);
+  const uRules = userEffective.filter((e) => e.class === '规则');
+  const uImages = userEffective.filter((e) => e.class === '画像');
   const counts = moveCounts(ctx);
   const now = nowOf(ctx);
   const L = [`# 项目 ${project.name} · ${project.key} · ${project.counts.sessions} 个会话 · ${dayOf(project.firstAt)} → ${dayOf(project.lastAt)}`];
@@ -1082,19 +1141,23 @@ export function memoryRead(root, project, { all = false, withUser = true, maxPer
   }
   const renderClass = (title, cls, max = 0, extra = []) => {
     L.push(`## ${title}`);
-    let list = live.filter((e) => e.class === cls);
+    let list = projectEffective.filter((e) => e.class === cls);
     const total = list.length + extra.length;
     const cap = max || maxPerClass;
     if (cap) list = list.slice(-cap).reverse();
     const st = stale.filter((e) => e.class === cls);
+    const unverified = live.filter((e) => e.class === cls && !effectiveMemory(e));
     if (!list.length && !extra.length) {
-      L.push(`- 本类 0 条（素材里 0 个来源）——不编${st.length ? `；另有 ${st.length} 条已失效` : ''}`);
+      L.push(`- 本类 0 条（素材里 0 个来源）——不编${st.length ? `；另有 ${st.length} 条已失效` : ''}${unverified.length ? `；${unverified.length} 条无证据未注入` : ''}`);
       if (!all) return;
     }
     for (const e of list) L.push(entryLine(e));
     for (const e of extra) L.push(userEntryLine(uctx, e));
     if (cap && total > cap) L.push(`- （共 ${total} 条，这里列最近 ${cap} 条；memory --all 看全部）`);
-    if (all) for (const e of st) L.push(staleLine(e));
+    if (all) {
+      for (const e of st) L.push(staleLine(e));
+      for (const e of unverified) L.push(`- [无证据] [${e.id}] ${e.text}`);
+    }
     else if (st.length) L.push(`- （另有 ${st.length} 条已失效：账本变了；--all 看原因）`);
   };
   renderClass('方案进度', '进度', 5);

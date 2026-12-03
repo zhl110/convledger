@@ -88,7 +88,7 @@ export const DOC_MAX_FILES = 80;
 export const DOC_MAX_HEADS = 60;
 export const DOC_MAX_DEPTH = 3;
 export const REVISION_SHARE = 0.4; // ≥ this overlap with the previous claim ⇒ 修订, not 新增
-// Topic layer (tool/PRD-topics.md). TOPIC_NAME_MAX reuses the claim handle's width on
+// Topic layer . TOPIC_NAME_MAX reuses the claim handle's width on
 // purpose: a topic name is a routing handle, so the cap that makes a claim routable
 // makes a topic label routable too.
 export const TOPIC_NAME_MAX = CLAIM_TOPIC_MAX;
@@ -105,7 +105,7 @@ export const REQUEST_TEXT_MAX = 500;
 // 超额按完整材料单元分批，未装入的留下批，不静默截断。
 export const NEW_MATERIAL_TOKENS = 6000;
 
-// 项目记忆层（memories.json，tool/PRD-memory.md §五 G0）：一条记忆一句话，
+// 项目记忆层（memories.json，命令手册 G0）：一条记忆一句话，
 // 不把整段对话搬进来。text 用 tok——右栏一行放不下就不是能读的记忆。
 export const MEMORY_TEXT_MAX = 80; // tokens（lib.tok）
 export const MEMORY_TOPIC_MAX = CLAIM_TOPIC_MAX; // 与 claim 把手同一把尺，不新造

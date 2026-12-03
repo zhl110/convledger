@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // convledger 的 hook handler：把「压缩后第一跳」从拉取改成推送。
 // 配置挂在用户级 settings.json，所以它管**所有项目的会话**：每段会话按自己的 transcript 建账、
-// 注入自己的 brief，不按 cwd 划界。一个脚本管所有会话事件，按 hook_event_name 分派；契约见 tool/PRD-hook.md。
+// 注入自己的 brief，不按 cwd 划界。一个脚本管所有会话事件，按 hook_event_name 分派；契约见命令手册。
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
-import { normalizeRecords, sourceRoots } from '../src/project.mjs';
+import { adapterForSource, normalizeRecords, sourceRoots } from '../src/project.mjs';
 import { indexWindowed } from '../src/window.mjs';
 import { freezeSource } from '../src/store.mjs';
 import { readState, projectBriefLine } from '../src/state-io.mjs';
@@ -16,15 +16,20 @@ import { briefText, briefScenes, briefContext } from '../src/brief.mjs';
 import { readRequests } from '../src/notes.mjs';
 import { outstandingFor } from '../src/outstanding.mjs';
 import { LIVE_MIN } from '../src/library.mjs';
-import { resolvePrefs } from '../src/prefs.mjs';
+import { resolvePrefs, readPrefs } from '../src/prefs.mjs';
+import { bookkeeperDispatch, bookkeeperHosts, takeBookkeeperTask, markBookkeeperRunning, finishBookkeeperRound } from '../src/bookkeeper-dispatch.mjs';
 import { readLlm, llmOn } from '../src/llm.mjs';
-import { tryLock, unlock } from '../src/closeout-auto.mjs';
 import { pickSummaryBatch } from '../src/summary-batch.mjs';
 import { profileDue, markProfilePrompt } from '../src/profile-auto.mjs';
 import { isInternal } from '../src/internal.mjs';
+import { closeoutLocks, lastCloseout } from '../src/llm-status.mjs';
 import { collabBrief } from '../src/memories.mjs';
+import { detectToolError, recordMistake, readMistakes, feedbackMistake, mistakePrompt, rootFixMistake, scanTranscriptErrors, scanTranscriptCommands, scanTranscriptUserCorrections, hasStrongCorrectionRule, setMistakeStatus } from '../src/mistakes.mjs';
+import { recordIntent, finishIntent, pendingIntents } from '../src/intent.mjs';
+import { readAllGuards, matchGuards, guardPrompt, recordHit, putGuards } from '../src/guards.mjs';
 import { loadCaps, dispatchFor } from '../src/host-caps.mjs';
 import { upgradeNotice } from '../src/upgrade.mjs';
+import { remoteUpdateNotice } from '../src/remote-update.mjs';
 import { blocksOf, tok, toolOpOf } from '../src/lib.mjs';
 import { materialUnits } from '../src/sync.mjs';
 
@@ -33,13 +38,24 @@ const STORE = (process.env.CONVLEDGER_HOOK_STORE || path.join(TOOL_ROOT, 'out/st
 const LOG = (process.env.CONVLEDGER_HOOK_LOG || path.join(TOOL_ROOT, 'out/hook-probe.jsonl')).replace(/\\/g, '/');
 const PROBE_MARK = path.join(TOOL_ROOT, 'out/hooks/PROBE').replace(/\\/g, '/');
 const INJECT_MAX = 2000;   // 注入预算：brief 自身保证 ≤1,800，这里再兜一层硬顶
-const EVENTS = new Set(['SessionStart', 'PreCompact', 'PostCompact', 'PostToolUse', 'Stop']);
+const EVENTS = new Set(['SessionStart', 'PreCompact', 'PostCompact', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop']);
 // 溯源：只有 install.mjs 注册的那行命令行带 --origin host。手工喂同一份 stdin 是 manual，
 // 宿主真发过的事件才配写进「实测通」——判定行不许被离线自跑满足。
 const ORIGIN = (() => {
   const i = process.argv.indexOf('--origin');
   return i > -1 && process.argv[i + 1] ? process.argv[i + 1] : 'manual';
 })();
+
+function hostFromPath(p) {
+  const s = String(p || '').replace(/\\/g, '/').toLowerCase();
+  if (s.includes('/.qoder/')) return 'qoder';
+  if (s.includes('/.qoder-cn/')) return 'qoder-cn';
+  if (s.includes('/.claude/')) return 'claude-code';
+  if (s.includes('/.workbuddy/')) return 'workbuddy';
+  if (s.includes('/.codex/')) return 'codex';
+  if (s.includes('/opencode/')) return 'opencode';
+  return null;
+}
 
 // stdout 是给宿主解析的 JSON，任何诊断只能走 stderr。
 const note = (msg) => process.stderr.write(`[convledger-hook] ${msg}\n`);
@@ -155,15 +171,21 @@ function briefFor(sid, event, cwdPath, freshContext, transcriptPath) {
     try { return collabBrief(STORE, projectKey(v.meta.cwd), { scenes: briefScenes(v, requestRows), context: briefContext(v, requestRows) }); }
     catch { return []; }
   })();
-  // 项目层指针：同一预算内只给版本、计数与最近欠项；没有任务状态的项目不加。
+  // 项目层 pointer：同一预算内只给项目名/键、计数、未完成里程碑与按需命令。
   // 先把它的预算留出来，否则 brief 把 1800 用满、项目行被 hook 硬顶从尾部裁掉。
   const pl = projectBriefLine(STORE, v.meta.cwd);
   // 代码拉新了但常驻 hub 还跑着旧版时，第一跳就提醒先升级（纯文件判断，不联网）。
   // 同样要从 brief 预算里留位置：它是本轮最该先执行的一条，不能被压掉。
   const up = upgradeNotice(TOOL_ROOT);
-  const reserve = (pl ? tok(pl) + 2 : 0) + (up ? tok(up) + 2 : 0);
+  // 远端新版本：brief 只读缓存，绝不联网——开场注入不能为 git 查询阻塞。
+  // 缓存由页面（启动/可见/每 5 分钟）与 CLI 更新；一周前的缓存 remoteUpdateNotice 自己不当真。
+  let remoteUp = '';
+  try {
+    remoteUp = remoteUpdateNotice({ toolRoot: TOOL_ROOT });
+  } catch { /* 读缓存失败就当没有 */ }
+  const reserve = (pl ? tok(pl) + 2 : 0) + (up ? tok(up) + 2 : 0) + (remoteUp ? tok(remoteUp) + 2 : 0);
   const base = briefText(v, requestRows, collab, { reserve });
-  const text = [up, base, pl].filter(Boolean).join('\n');
+  const text = [up, remoteUp, base, pl].filter(Boolean).join('\n');
   const stateFile = `${st.dir}/hook.json`;
   let state = {};
   try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* 首次 */ }
@@ -215,6 +237,325 @@ function runnerOf(sid) {
   try { return JSON.parse(fs.readFileSync(path.join(STORE, sid, 'ledger.json'), 'utf8')).runner || null; } catch { return null; }
 }
 
+const HOOK_STATE = path.resolve(STORE, '..', 'hooks');
+const mistakeScanMark = (sid) => path.join(HOOK_STATE, `mistake-scan-${String(sid).replace(/[^\w.-]/g, '_')}.json`);
+const guardAlertMark = (sid) => path.join(HOOK_STATE, `guard-alert-${String(sid).replace(/[^\w.-]/g, '_')}.json`);
+
+function segAt(sid, atIso) {
+  try {
+    const led = JSON.parse(fs.readFileSync(path.join(STORE, sid, 'ledger.json'), 'utf8'));
+    const t = Date.parse(atIso || 0);
+    if (!t) return null;
+    const s = (led.segments || []).find((x) => Date.parse(x.tsFrom || 0) <= t && t <= Date.parse(x.tsTo || 0));
+    return s?.id || null;
+  } catch { return null; }
+}
+
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function symptomFor(m) {
+  const known = {
+    read_encoding: ['UnicodeDecodeError', "codec can't decode", 'illegal byte sequence'],
+    missed_file: ['ENOENT', 'no such file'],
+    test_fail: ['AssertionError', 'tests? failed'],
+  }[m.category];
+  if (known) return known;
+  const line = String(m.excerpt || '').split('\n').map((x) => x.trim()).find(Boolean) || '';
+  const lit = line.replace(/[\\^$.*+?()[\]{}|]/g, '').slice(0, 60);
+  return lit.length >= 4 ? [escRe(lit)] : [];
+}
+
+/** 只在有「失败→不同方法成功」证据时生成守卫；下一次同类错误才提醒，不在本轮自报自夸。 */
+function guardFromMistake(m, sid, seg) {
+  if (!m.fixedBy || m.category === 'env_transient') return null;
+  const sym = symptomFor(m);
+  if (!sym.length) return null;
+  const when = {
+    tools: m.tool ? [m.tool] : [],
+    pathGlobs: m.path ? [m.path] : [],
+    commandPatterns: m.command ? [`^${escRe(m.command)}$`] : [],
+    keywords: [],
+  };
+  if (!when.tools.length && !when.pathGlobs.length && !when.commandPatterns.length) return null;
+  const use = m.fixedBy.command
+    ? `${m.fixedBy.tool ? m.fixedBy.tool + ' · ' : ''}${m.fixedBy.command}`
+    : (m.fixedBy.tool || '');
+  if (!use) return null;
+  return {
+    title: `错题：${String(m.headline || m.category).slice(0, 48)}`,
+    fix: `改用 ${use}`.slice(0, 200),
+    when,
+    symptom: { patterns: sym },
+    useInstead: { tool: m.fixedBy.tool || null, command: m.fixedBy.command || null, note: null },
+    anchors: [{ session: sid, seg, hash: '' }],
+    category: m.category,
+    basis: 'model',
+    source: 'closeout',
+    severity: 'warn',
+  };
+}
+
+function guardFromCorrection(m, sid, seg) {
+  if (!hasStrongCorrectionRule(m.excerpt)) return null;
+  const words = [...new Set((String(m.excerpt).match(/[\p{L}\p{N}_-]{2,}/gu) || []))].slice(0, 4);
+  if (!words.length) return null;
+  return {
+    title: `用户要求：${String(m.headline || m.excerpt).slice(0, 46)}`,
+    fix: String(m.excerpt).slice(0, 200),
+    when: { tools: [], pathGlobs: [], commandPatterns: [], keywords: words },
+    symptom: { patterns: [] },
+    anchors: [{ session: sid, seg, hash: '' }],
+    category: 'user_correction',
+    basis: 'user',
+    source: 'user',
+    severity: 'warn',
+  };
+}
+
+/** Stop 兜底：Qoder 的 PostToolUse 只报成功，失败要从 transcript 的 tool_result.is_error 里捞。
+ *  第一次最多回看 2MB + 10 分钟；之后只扫新增字节。所有异常都由调用方静默。 */
+function mistakesAtStop(sid, transcriptPath, cwdIn) {
+  try {
+    const prefs = resolvePrefs(STORE, { runner: runnerOf(sid), sessionId: sid });
+    if (prefs.guards === 'off') return { skip: 'guards-off' };
+    if (isInternal(STORE, sid)) return { skip: 'internal' };
+    const src = String(transcriptPath || '');
+    if (!src || !fs.existsSync(src)) return { skip: 'no-transcript' };
+    let cwdTry = cwdIn;
+    if (!cwdTry) { try { cwdTry = JSON.parse(fs.readFileSync(path.join(STORE, sid, 'ledger.json'), 'utf8')).cwd; } catch { /* 没账本 */ } }
+    if (!cwdTry) return { skip: 'no-cwd' };
+    const size = fs.statSync(src).size;
+    if (!size) return { skip: 'empty' };
+    const markFile = mistakeScanMark(sid);
+    let mark = null;
+    try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch { mark = null; }
+    const since = mark?.at ? Date.parse(mark.at) : Date.now() - 10 * 60 * 1000;
+    const start = Number(mark?.byte) > 0 && Number(mark.byte) <= size ? Number(mark.byte) : Math.max(0, size - 2 * 1024 * 1024);
+    let raw = fs.readFileSync(src).subarray(start, size).toString('utf8');
+    if (start > 0) { const nl = raw.indexOf('\n'); raw = nl >= 0 ? raw.slice(nl + 1) : ''; }
+    const found = scanTranscriptErrors(raw, { since: Number.isFinite(since) ? since : 0 });
+    const corrections = scanTranscriptUserCorrections(raw, { since: Number.isFinite(since) ? since : 0 });
+    const key = projectKey(cwdTry);
+    const prior = readMistakes(STORE, key, { all: true }).rows;
+    let added = 0, repeated = 0, blocked = 0, corrAdded = 0;
+    for (const e of found) {
+      const r = recordMistake(STORE, key, { ...e, session: e.session || sid, host: runnerOf(sid) || null, at: e.at || new Date().toISOString() });
+      if (r.ok) { if (r.added) added++; else repeated++; e._mistakeId = r.id; } else blocked++;
+    }
+    for (const e of corrections) {
+      const r = recordMistake(STORE, key, { ...e, session: e.session || sid, host: runnerOf(sid) || null, at: e.at || new Date().toISOString() });
+      if (r.ok) { if (r.added) corrAdded++; e._mistakeId = r.id; } else blocked++;
+    }
+
+    // 守卫匹配与当轮提醒：只在 guard 表非空时才做；失败不影响错题落账。
+    let alerts = [], hitIds = [];
+    try {
+      const entries = readAllGuards(STORE, key);
+      if (entries.length && found.length) {
+        const matched = new Map();
+        for (const e of found) {
+          const hits = matchGuards(entries, {
+            tool: e.tool, path: e.path, command: e.command, text: e.excerpt, errorNorm: e.errorNorm,
+          }, { mode: 'post' });
+          for (const g of hits) matched.set(`${g.scope || 'project'}:${g.id}`, { guard: g, ctx: e });
+        }
+        if (matched.size) {
+          const markFile = guardAlertMark(sid);
+          let mark = null;
+          try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch { mark = null; }
+          const recent = mark?.at && (Date.now() - Date.parse(mark.at)) < 10 * 60 * 1000
+            ? new Set(mark.ids || []) : new Set();
+          const fresh = [...matched.entries()]
+            .filter(([k]) => !recent.has(k))
+            .slice(0, 3)
+            .map(([, v]) => v);
+          if (fresh.length) {
+            for (const { guard, ctx } of fresh) {
+              recordHit(STORE, key, guard.id, {
+                scope: guard.scope || 'project', session: sid,
+                ctx: { tool: ctx.tool, path: ctx.path, command: ctx.command, text: ctx.excerpt },
+              });
+            }
+            alerts = fresh.map(({ guard }) => guardPrompt(guard));
+            hitIds = fresh.map(({ guard }) => guard.id);
+          }
+          fs.mkdirSync(path.dirname(markFile), { recursive: true });
+          fs.writeFileSync(markFile, JSON.stringify({ at: new Date().toISOString(), ids: [...matched.keys()] }));
+        }
+      }
+    } catch (e) {
+      log({ event: 'Stop', session: sid, action: 'guard-match-fail', reason: String(e?.message ?? e).slice(0, 160) });
+    }
+
+    // 已解决的错题直接做召回：同指纹/同一归一化错误再出现时，把上次修法送进本轮。
+    let recalled = [];
+    try {
+      const markFile = guardAlertMark(sid);
+      let mark = null;
+      try { mark = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch { mark = null; }
+      const recent = mark?.at && (Date.now() - Date.parse(mark.at)) < 10 * 60 * 1000
+        ? new Set(mark.ids || []) : new Set();
+      const seen = new Set();
+      for (const e of found) {
+        const hit = prior.find((p) => p.status === 'resolved' && p.fix
+          && (p.fingerprint === e.fingerprint || (p.errorNorm && e.errorNorm && p.errorNorm === e.errorNorm)));
+        if (!hit || seen.has(hit.id)) continue;
+        const keyId = `M:${hit.id}`;
+        if (recent.has(keyId)) continue;
+        seen.add(hit.id);
+        feedbackMistake(STORE, key, hit.id, 'injected');
+        recalled.push({ prior: hit, ctx: e });
+        alerts.push(mistakePrompt(hit));
+        hitIds.push(hit.id);
+      }
+      if (recalled.length) {
+        fs.mkdirSync(path.dirname(markFile), { recursive: true });
+        fs.writeFileSync(markFile, JSON.stringify({ at: new Date().toISOString(), ids: [...recent, ...recalled.map((x) => `M:${x.prior.id}`)] }));
+      }
+    } catch (e) {
+      log({ event: 'Stop', session: sid, action: 'mistake-recall-fail', reason: String(e?.message ?? e).slice(0, 160) });
+    }
+
+    // 失败→不同方法成功：生成守卫供下一次同类错误使用；不在本轮拿刚生成的守卫再报一次。
+    let guardsAdded = 0, guardsRevised = 0;
+    try {
+      for (const e of found) {
+        if (!e.fixedBy) continue;
+        const seg = segAt(sid, e.at);
+        if (!seg) continue;
+        const g = guardFromMistake(e, sid, seg);
+        if (!g) continue;
+        const r = putGuards(STORE, key, [g]);
+        if (r.ok) {
+          guardsAdded += r.added.length; guardsRevised += r.revised.length;
+          const gid = r.added[0] || r.revised[0];
+          if (gid && e._mistakeId) {
+            setMistakeStatus(STORE, key, e._mistakeId, 'guarded', { guardId: gid, by: 'closeout', fix: e.fixedBy });
+            e._statusSet = true;
+          }
+        }
+      }
+      for (const e of corrections) {
+        const seg = segAt(sid, e.at);
+        if (!seg) continue;
+        const g = guardFromCorrection(e, sid, seg);
+        if (!g) continue;
+        const r = putGuards(STORE, key, [g]);
+        if (r.ok) {
+          guardsAdded += r.added.length; guardsRevised += r.revised.length;
+          const gid = r.added[0] || r.revised[0];
+          if (gid && e._mistakeId) {
+            setMistakeStatus(STORE, key, e._mistakeId, 'guarded', { guardId: gid, by: 'closeout' });
+            e._statusSet = true;
+          }
+        }
+      }
+    } catch (e) {
+      log({ event: 'Stop', session: sid, action: 'guard-derive-fail', reason: String(e?.message ?? e).slice(0, 160) });
+    }
+
+    // 没有生成守卫的错题也要自动收口：有修法→已解决；原样重试成功→瞬态已解决；否则保持未解决。
+    let autoResolved = 0;
+    try {
+      for (const e of found) {
+        if (!e._mistakeId || e._statusSet) continue;
+        if (e.fixedBy) {
+          setMistakeStatus(STORE, key, e._mistakeId, 'resolved', { by: 'auto', fix: { ...e.fixedBy, type: 'fix', note: e.fixedBy.note || '改用成功' } });
+          autoResolved++;
+        } else if (e.retriedBy) {
+          setMistakeStatus(STORE, key, e._mistakeId, 'resolved', {
+            by: 'retry',
+            fix: { ...e.retriedBy, type: 'retry', note: '原样重试成功（瞬态）' },
+          });
+          autoResolved++;
+        } else if (e.workaround) {
+          setMistakeStatus(STORE, key, e._mistakeId, 'resolved', {
+            by: 'workaround',
+            fix: { ...e.workaround, type: 'workaround', note: '后续改用' },
+          });
+          autoResolved++;
+        }
+      }
+    } catch (e) {
+      log({ event: 'Stop', session: sid, action: 'mistake-auto-resolve-fail', reason: String(e?.message ?? e).slice(0, 160) });
+    }
+
+    // 旧欠项自救：后续 Stop 回扫本会话，把后来才出现的修法补回已存在的「待补修法」。
+    let backfilled = 0;
+    try {
+      const pending = prior.filter((r) => (r.status === 'raw' || r.status === 'candidate')
+        && (r.session === sid || (r.evidence || []).some((a) => a.session === sid)));
+      if (pending.length) {
+        const earliest = Math.min(...pending.map((r) => Date.parse(r.at || 0) || Date.now()));
+        const cap = 16 * 1024 * 1024;
+        const from = Math.max(0, size - cap);
+        let text = fs.readFileSync(src).subarray(from, size).toString('utf8');
+        if (from > 0) { const nl = text.indexOf('\n'); text = nl >= 0 ? text.slice(nl + 1) : ''; }
+        const all = scanTranscriptErrors(text, { since: Math.max(0, earliest - 60 * 1000) });
+        for (const row of pending) {
+          if (!row.errorNorm) continue;
+          const same = all.filter((e) => e.errorNorm === row.errorNorm && (e.tool || '') === (row.tool || ''));
+          const hit = same.find((e) => e.fixedBy || e.retriedBy || e.workaround);
+          if (!hit) continue;
+          const fix = hit.fixedBy
+            ? { ...hit.fixedBy, type: 'fix', note: hit.fixedBy.note || '改用成功' }
+            : hit.retriedBy
+              ? { ...hit.retriedBy, type: 'retry', note: '原样重试成功（瞬态）' }
+              : { ...hit.workaround, type: 'workaround', note: '后续改用' };
+          const r = setMistakeStatus(STORE, key, row.id, 'resolved', { by: 'auto', fix });
+          if (r.ok) backfilled++;
+        }
+      }
+    } catch (e) {
+      log({ event: 'Stop', session: sid, action: 'mistake-backfill-fail', reason: String(e?.message ?? e).slice(0, 160) });
+    }
+
+    // 绕过只是临时路：根治命令真的跑成功，就把这条从错题本移除，避免长期复用绕行。
+    let rootFixed = 0;
+    try {
+      const workarounds = prior.filter((r) => r.fix?.type === 'workaround' && r.hint);
+      if (workarounds.length) {
+        const cap = 16 * 1024 * 1024;
+        const from = Math.max(0, size - cap);
+        let text = fs.readFileSync(src).subarray(from, size).toString('utf8');
+        if (from > 0) { const nl = text.indexOf('\n'); text = nl >= 0 ? text.slice(nl + 1) : ''; }
+        const cmds = scanTranscriptCommands(text);
+        for (const row of workarounds) {
+          const hint = String(row.hint).replace(/[`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+          if (!hint) continue;
+          const hit = cmds.find((c) => {
+            const cmd = String(c.command || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const ranAt = Date.parse(c.at || 0) || 0;
+            const rowAt = Date.parse(row.at || 0) || 0;
+            return cmd.includes(hint) && (!ranAt || !rowAt || ranAt >= rowAt);
+          });
+          if (!hit) continue;
+          const r = rootFixMistake(STORE, key, row.id, { note: '已执行根治命令' });
+          if (r.ok) {
+            rootFixed++;
+            log({ event: 'Stop', session: sid, action: 'mistake-root-fix', id: row.id, command: hit.command?.slice(0, 160) });
+          }
+        }
+      }
+    } catch (e) {
+      log({ event: 'Stop', session: sid, action: 'mistake-root-fix-fail', reason: String(e?.message ?? e).slice(0, 160) });
+    }
+
+    try {
+      for (const r of recalled) {
+        const e = r.ctx;
+        if (e.fixedBy || e.retriedBy || e.workaround) feedbackMistake(STORE, key, r.prior.id, 'avoided');
+      }
+    } catch { /* 计数失败不影响本轮 */ }
+
+    fs.mkdirSync(path.dirname(markFile), { recursive: true });
+    fs.writeFileSync(markFile, JSON.stringify({ byte: size, at: new Date().toISOString() }));
+    return { key, found: found.length, added, repeated, blocked, corrections: corrections.length, corrAdded, alerts, hitIds, recalled: recalled.length, guardsAdded, guardsRevised, autoResolved, backfilled, rootFixed };
+  } catch (e) {
+    return { error: String(e?.message ?? e).slice(0, 160) };
+  }
+}
+
 /** 收尾检查：只核对「有没有未分析的素材」并给一条命令，不写综述、不替 agent 下结论。
  *  每个用户回合最多提示一次（按冻结字节 + 最后一条人类消息记在账本目录的标记文件里），
  *  agent 自己续写的那一轮没有新的人类消息，不会再触发。 */
@@ -239,6 +580,8 @@ function closeoutFor(sid, transcriptPath, cwd) {
   // 每轮/每 5 轮放行，every5 数的是真人回合，不是缺综述的块。
   const prefs = resolvePrefs(STORE, { runner: ledger.runner, sessionId: sid });
   if (prefs.closeoutCadence === 'compact') return { skip: 'closeout-cadence-compact' };
+  // 前台补账档：本会话是补账 worker，只帮别人、不收尾自己；自己的账走别的会话或后台循环。
+  if (prefs.foreground === 'bookkeeper') return { skip: 'foreground-bookkeeper' };
   const key = projectKey(ledger.cwd);
   let state;
   try { state = readState(STORE, key).state; } catch { return { skip: 'state-unreadable' }; }
@@ -294,11 +637,13 @@ function closeoutFor(sid, transcriptPath, cwd) {
   // 这里只留一个“交给后台模型”的意图；真正起循环由 Stop 末尾的 maybeAutoSpawn 统一做（带锁与 10 分钟静默）。
   try {
     const lc = readLlm(STORE);
-    if (lc.configured && lc.enabled !== false) {
-      fs.writeFileSync(markFile, JSON.stringify({ at: new Date().toISOString(), byte: frozen.toByte, human, auto: true }, null, 1));
-      return { skip: 'llm-backend', remaining, units: unitCount };
-    }
+    if (lc.configured && lc.enabled !== false) return { skip: 'llm-backend', remaining, units: unitCount };
   } catch { /* 配置读不了按没接处理，走 Agent 老路 */ }
+  // 零前台（2026-11-25 用户口径）：收尾也不派给当前对话；没接模型后端就欠项留着，等接上后端由后台循环补。
+  try {
+    const p = resolvePrefs(STORE, { runner: ledger.runner, sessionId: sid });
+    if (p.foreground === 'off') return { skip: 'foreground-off', remaining, units: unitCount };
+  } catch { /* 读不到档位按老路，不挡收尾 */ }
   let extra = '';
   if (bootstrap) {
     extra = '\n后台会话里建首批任务：taskChanges 用 localKey 新建，里程碑与验收按素材写，不要补不存在的进度。';
@@ -339,6 +684,9 @@ function summariseFor(sid, transcriptPath, cwdIn) {
   try { ledger = JSON.parse(fs.readFileSync(path.join(STORE, sid, 'ledger.json'), 'utf8')); } catch { return { skip: 'no-ledger' }; }
   const prefs = resolvePrefs(STORE, { runner: ledger.runner, sessionId: sid });
   if (prefs.summaryCadence === 'compact') return { skip: 'cadence-compact' };
+  // 零前台：补账不派给当前对话（接了模型后端在上面已 skip: llm-backend）。
+  // 前台补账 worker 也不补自己的账——它只帮当前活跃的其他会话。
+  if (prefs.foreground === 'off' || prefs.foreground === 'bookkeeper') return { skip: 'foreground-off' };
   let o;
   try { o = outstandingFor({ storeRoot: STORE, sessionId: sid, cwd: ledger.cwd ?? cwdIn ?? null }); }
   catch { return { skip: 'outstanding-failed' }; }
@@ -373,23 +721,36 @@ function currentIsLive(sid, transcriptPath) {
 }
 
 // 2026-11-14 用户定调：hub 不再由 hook 补起/保活（后台常驻下线，只留桌面应用窗）。
-// hub 自带门禁与人走灯灭：双击图标（convledger app）按需起，应用窗关了 10 分钟后自己退。
+// hub 自带门禁：双击图标（convledger app）按需起；关窗后仍常驻，退出托盘或 map --stop 才停。
 
-/** 真后台：拿锁后 detached 起 closeout --auto，不占任何前台。
- *  返回 false＝已有循环在跑或起不来；调用方不该因此退回 Agent。 */
-function spawnAuto(sid) {
-  let lock = null;
-  try { lock = tryLock(STORE, sid); } catch { return false; }
-  if (!lock) return false;
+/** 真后台：只派发，锁由 closeout 子进程自己拿；hook 预拿锁会让子进程必然失败。 */
+function spawnAuto(sid, host = null) {
+  if (closeoutLocks(STORE).some((x) => x.session === String(sid).slice(0, 8))) return false;
+  const args = ['closeout', '--auto', '--session', sid, '--store', STORE];
+  if (host) args.push('--host', String(host));
+  let fd = null;
   try {
-    spawn(process.execPath, [path.join(TOOL_ROOT, 'bin', 'convledger.mjs'),
-      'closeout', '--auto', '--session', sid, '--store', STORE], {
-      detached: true, stdio: 'ignore', windowsHide: true, cwd: TOOL_ROOT,
-    }).unref();
+    const logFile = path.resolve(STORE, '..', `closeout-${String(sid).slice(0, 8)}.log`);
+    fd = fs.openSync(logFile, 'a');
+    const child = spawn(process.execPath, [path.join(TOOL_ROOT, 'bin', 'convledger.mjs'), ...args], {
+      detached: true, stdio: ['ignore', fd, fd], windowsHide: true, cwd: TOOL_ROOT,
+    });
+    child.once('error', (e) => {
+      const error = `后台启动失败：${String(e?.message ?? e).slice(0, 300)}`;
+      try {
+        fs.writeFileSync(path.join(STORE, `closeout-result-${String(sid).slice(0, 8)}.json`),
+          JSON.stringify({ at: new Date().toISOString(), done: false, written: 0, failures: [error], error }, null, 1));
+      } catch { /* 结果写不了也不能拖垮宿主 */ }
+      log({ event: 'Stop', session: sid, action: 'closeout-spawn-fail', reason: error });
+    });
+    child.unref();
+    log({ event: 'Stop', session: sid, action: 'closeout-spawn', pid: child.pid ?? null, reason: 'detached' });
     return true;
-  } catch {
-    try { unlock(STORE, sid); } catch { /* 已没了 */ }
+  } catch (e) {
+    log({ event: 'Stop', session: sid, action: 'closeout-spawn-fail', reason: String(e?.message ?? e).slice(0, 300) });
     return false;
+  } finally {
+    if (fd !== null) try { fs.closeSync(fd); } catch { /* 已关 */ }
   }
 }
 
@@ -407,9 +768,97 @@ function maybeAutoSpawn(sid, cwd) {
     const mark = JSON.parse(fs.readFileSync(markFile, 'utf8'));
     if (mark.at && (Date.now() - Date.parse(mark.at)) < 10 * 60 * 1000) return false;
   } catch { /* 没有标记 */ }
-  if (!spawnAuto(sid)) return false;
+  if (!spawnAuto(sid, runnerOf(sid))) return false;
   try { fs.writeFileSync(markFile, JSON.stringify({ at: new Date().toISOString(), auto: true }, null, 1)); } catch { /* 标记写不了不挡循环 */ }
   return true;
+}
+
+/** 前台补账：事件驱动派活。任意会话 Stop / 压缩边界把活跃欠项写成补账工队列里的 brief，
+ *  **不 spawn、不调宿主 API**；补账工自己的前台会话 hook / 插件再把 brief 注入那段可见对话。
+ *  命令手册：中转代理会触发风控，也用不了 OpenCode Zen 的免费额度。 */
+function maybeBookkeeperDispatch(sid, cwd) {
+  let d;
+  try {
+    d = bookkeeperDispatch({ storeRoot: STORE, sid, cwd, runner: runnerOf(sid), toolRoot: TOOL_ROOT });
+  } catch (e) { return log({ event: 'Stop', session: sid, action: 'bk-dispatch-error', reason: String(e?.message ?? e).slice(0, 160) }); }
+  if (!d || d.skip) { if (d?.skip) log({ event: 'Stop', session: sid, action: 'bk-skip', reason: d.skip }); return false; }
+  log({ event: 'Stop', session: sid, action: 'bk-queued', host: d.host, target: d.sid8, items: d.items });
+  return true;
+}
+
+/** 补账工自己的前台会话接单：取走队列 brief，状态转 running，并把 brief 接到本轮注入里。 */
+function takeBookkeeperBrief(host, sid) {
+  if (!host) return null;
+  const task = takeBookkeeperTask(STORE, host);
+  if (!task) return null;
+  markBookkeeperRunning(STORE, host, task);
+  log({ event: 'Stop', session: sid, action: 'bk-front-take', host, target: task.sid8 });
+  return task.brief;
+}
+
+/** 补账工自己的前台会话 Stop 时收口：核对目标真实欠项，决定完工还是派下一批。 */
+function maybeFinishBookkeeperRound(sid) {
+  try {
+    const hosts = bookkeeperHosts(readPrefs(STORE));
+    if (!hosts.includes(runnerOf(sid))) return false;
+    const f = finishBookkeeperRound(STORE);
+    if (f.skip) return false;
+    log({ event: 'Stop', session: sid, action: 'bk-front-finish', remaining: f.remaining ?? null, next: !!f.d?.dispatched });
+    return true;
+  } catch (e) { log({ event: 'Stop', session: sid, action: 'bk-front-finish-error', reason: String(e?.message ?? e).slice(0, 160) }); return false; }
+}
+
+/** 意图核销 + 失败兜底：宿主说失败就记，不再靠正则认措辞（2026-11-27 用户口径「发生了就必须记」）。
+ *  PostToolUse 成功只核销；PostToolUseFailure 无条件记一条错题，即使 detectToolError 判不出。 */
+function reconcileIntent(sid, input, event, { failure = false } = {}) {
+  try {
+    const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+    const command = String(ti.command || ti.cmd || '');
+    const filePath = String(ti.file_path || ti.filePath || ti.path || ti.notebook_path || '');
+    const tool = String(input.tool_name || '');
+    const common = { session: sid, tool, command, path: filePath };
+    finishIntent({ toolRoot: TOOL_ROOT, ...common, outcome: failure ? 'failed' : 'ok' });
+    if (!failure) return;
+    // 无条件记：不依赖 detectToolError 的措辞判据。用 tool_use_id 幂等（若宿主给了）。
+    if (!input.cwd) return;
+    const key = projectKey(input.cwd);
+    const resp = input.tool_response || {};
+    const text = `${String(resp.stderr || '')}\n${String(resp.error || '')}\n${String(input.error || '')}`;
+    const r = recordMistake(STORE, key, {
+      category: 'tool_error', tool, command, path: filePath,
+      toolUseId: String(input.tool_use_id || '') || null,
+      excerpt: (`工具执行失败（宿主明确报 PostToolUseFailure）：${tool || '命令'}${text ? ` · ${text}` : ''}`).slice(0, 500),
+      headline: `${tool || '工具'} 执行失败（宿主确认）`,
+      hint: null, session: sid, at: new Date().toISOString(),
+    });
+    log({ event, session: sid, action: r.added ? 'mistake-record' : 'mistake-repeat', id: r.id || null, reason: 'PostToolUseFailure 无条件记' });
+  } catch { /* 核销失败不影响主路 */ }
+}
+
+function captureToolMistake(sid, input, event, { failure = false } = {}) {
+  try {
+    const runner = runnerOf(sid);
+    const prefs = resolvePrefs(STORE, { runner, sessionId: sid });
+    if (prefs.guards === 'off' || isInternal(STORE, sid)) return;
+    const resp = failure
+      ? { ...(input.tool_response || {}), is_error: true, error: input.error ?? input.tool_response?.error }
+      : input.tool_response;
+    const d = detectToolError({ ...input, tool_response: resp });
+    if (d.ok) {
+      if (!input.cwd) return;
+      const key = projectKey(input.cwd);
+      const r = recordMistake(STORE, key, { ...d, session: sid, host: runner || null, at: new Date().toISOString() });
+      log({
+        event, session: sid, key,
+        action: r.ok ? (r.added ? 'mistake-record' : 'mistake-repeat') : 'mistake-blocked',
+        id: r.id || null, category: d.category, reason: r.ok ? undefined : (r.errors || []).join('; '),
+      });
+    } else if (d.expected) {
+      log({ event, session: sid, action: 'mistake-expected', reason: d.reason });
+    }
+  } catch (e) {
+    log({ event, session: sid, action: 'mistake-fail', reason: String(e?.message ?? e).slice(0, 160) });
+  }
 }
 
 async function main() {
@@ -423,11 +872,31 @@ async function main() {
   try {
     const dir = `${TOOL_ROOT}/out/hook-inputs`;
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(`${dir}/${event || 'unknown'}-${ORIGIN}.json`, JSON.stringify({
-      seenAt: new Date().toISOString(), origin: ORIGIN, keys: Object.keys(input).sort(), session_id: sid, cwd: input.cwd,
-      extra: Object.fromEntries(Object.entries(input).filter(([k]) => !['hook_event_name', 'session_id', 'cwd'].includes(k))
-        .map(([k, v]) => [k, typeof v === 'string' ? `<string ${v.length}>` : Array.isArray(v) ? `<array ${v.length}>` : typeof v])),
-    }, null, 1));
+    const shape = {
+      seenAt: new Date().toISOString(), origin: ORIGIN, host: adapterForSource(input.transcript_path)?.id ?? hostFromPath(input.transcript_path),
+      keys: Object.keys(input).sort(), session_id: sid, cwd: input.cwd,
+      extra: {
+        ...Object.fromEntries(Object.entries(input).filter(([k]) => !['hook_event_name', 'session_id', 'cwd'].includes(k))
+          .map(([k, v]) => [k, typeof v === 'string' ? `<string ${v.length}>` : Array.isArray(v) ? `<array ${v.length}>` : typeof v])),
+        // 错题采集取证：只记键名与几个状态字段，不落工具输出正文。
+        ...(event === 'PostToolUse' ? {
+          tool_name: input.tool_name ?? null,
+          tool_input_keys: input.tool_input && typeof input.tool_input === 'object' ? Object.keys(input.tool_input) : null,
+          tool_response_keys: input.tool_response && typeof input.tool_response === 'object' ? Object.keys(input.tool_response) : null,
+          tool_response_exit: input.tool_response?.exitCode ?? input.tool_response?.exit_code ?? null,
+          tool_response_error: input.tool_response?.is_error ?? input.tool_response?.isError ?? null,
+          tool_response_kind: input.tool_response?.kind ?? null,
+        } : {}),
+      },
+    };
+    fs.writeFileSync(`${dir}/${event || 'unknown'}-${ORIGIN}.json`, JSON.stringify(shape, null, 1));
+    if (shape.host) fs.writeFileSync(`${dir}/${event || 'unknown'}-${shape.host}-${ORIGIN}.json`, JSON.stringify(shape, null, 1));
+    // 按工具名再留一份：否则下一条 Edit 会把上一条 Bash 的形状覆盖掉，真机取证永远看不到。
+    if (event === 'PostToolUse' && input.tool_name) {
+      const name = String(input.tool_name).replace(/[^\w.-]/g, '_').slice(0, 40);
+      fs.writeFileSync(`${dir}/${event}-${name}-${ORIGIN}.json`, JSON.stringify(shape, null, 1));
+      if (shape.host) fs.writeFileSync(`${dir}/${event}-${shape.host}-${name}-${ORIGIN}.json`, JSON.stringify(shape, null, 1));
+    }
   } catch { /* 取证失败不影响主路 */ }
   // 压缩事件把"这次压缩是真的"的两个数写进 append-only 留痕：触发方式与摘要字数。
   // 手工喂的 stdin 没有 compact_summary，这一眼就能分开。
@@ -439,17 +908,71 @@ async function main() {
   if (!sid) return log({ event, action: 'no-session-id' });
   // hub 的生命周期不再归 hook 管（2026-11-14 去常驻）：要看板就双击图标，hub 无人用会自己退。
 
-  if (event === 'PostToolUse') {                        // 探活钩子：标记文件在才说话，用一次即撤
-    if (!fs.existsSync(PROBE_MARK)) return log({ event, action: 'probe-off' });
+  if (event === 'PreToolUse') {                         // 执行前记意图：结果缺失时也有据可查
+    try {
+      const ti = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
+      const r = recordIntent({ toolRoot: TOOL_ROOT, session: sid, runner: runnerOf(sid),
+        cwd: input.cwd ? String(input.cwd) : null, tool: String(input.tool_name || ''),
+        command: String(ti.command || ti.cmd || ''), path: String(ti.file_path || ti.filePath || ti.path || ''),
+        project: input.cwd ? projectKey(String(input.cwd)) : null });
+      if (!r.ok) log({ event, session: sid, action: 'intent-fail', reason: r.error });
+    } catch { /* 意图写不了不影响宿主执行 */ }
+    return;
+  }
+
+  if (event === 'PostToolUse') {                        // 成功工具采集 + 一次性探活
+    reconcileIntent(sid, input, event);
+    captureToolMistake(sid, input, event);
+    // 探活钩子：标记文件在才说话，用一次即撤；常驻采集时不再每次工具调用都写 probe-off。
+    if (!fs.existsSync(PROBE_MARK)) return;
     const stamp = fs.readFileSync(PROBE_MARK, 'utf8').trim();
     fs.unlinkSync(PROBE_MARK);
     log({ event, session: sid, action: 'probe-inject', reason: stamp });
     return emit(event, `[convledger-hook 探活 ${stamp}] 这条来自 settings.json 的 PostToolUse hook，用来判定配置是否即时生效。`);
   }
 
+  if (event === 'PostToolUseFailure') {                  // 失败工具：Claude/WorkBuddy 有独立事件
+    reconcileIntent(sid, input, event, { failure: true });
+    captureToolMistake(sid, input, event, { failure: true });
+    return;
+  }
+
   if (event === 'Stop') {
     // 自己刚阻断过的那一轮不再阻断：没有新的人类消息就不会有新的收尾
     if (input.stop_hook_active) return log({ event, session: sid, action: 'skip', reason: 'stop-hook-active' });
+    // 错题兜底：PostToolUse 在 Qoder 只报成功，失败从 transcript 补捞；独立 try，不影响收尾。
+    try {
+      const ms = mistakesAtStop(sid, input.transcript_path, input.cwd);
+      if (!ms.skip) log({ event, session: sid, action: 'mistake-stop-scan', ...ms });
+      if (ms.alerts?.length) {
+        log({ event, session: sid, action: 'guard-alert', ids: ms.hitIds });
+        process.stdout.write(JSON.stringify({ decision: 'block', reason: ms.alerts.join('\n') }) + '\n');
+        return;
+      }
+    } catch (e) {
+      log({ event, session: sid, action: 'mistake-stop-fail', reason: String(e?.message ?? e).slice(0, 160) });
+    }
+    // 意图兜底：执行了但没核销的（卡住/中断/超时被杀），宿主不会报失败，只能从「结果缺失」反推。
+    try {
+      const pending = pendingIntents({ toolRoot: TOOL_ROOT, sessions: [sid] });
+      let added = 0;
+      for (const p of pending) {
+        if (!p.cwd) continue;
+        const key = projectKey(p.cwd);
+        const r = recordMistake(STORE, key, {
+          category: 'incomplete', tool: p.tool || null, command: p.command || null, path: p.path || null,
+          toolUseId: p.id, session: sid, host: p.runner || runnerOf(sid) || null, at: new Date().toISOString(),
+          excerpt: `命令开始执行但没有返回结果（卡住 / 被中断 / 超时）：${p.tool || '工具'} ${String(p.command || '').slice(0, 200)}`,
+          headline: `${p.tool || '工具'} 执行未返回结果（疑似卡住/中断）`,
+          hint: null,
+        });
+        if (r.added) added++;
+        finishIntent({ toolRoot: TOOL_ROOT, id: p.id, outcome: 'failed' });  // 防下轮重复
+      }
+      if (pending.length) log({ event, session: sid, action: 'intent-pending-scan', pending: pending.length, added });
+    } catch (e) {
+      log({ event, session: sid, action: 'intent-pending-fail', reason: String(e?.message ?? e).slice(0, 160) });
+    }
     // 长历史按轮补：只对本工具按片建过的账本生效（window.mode === 'slice'），
     // 这一轮只往前建一片（256KB 上限），追平即止。存量全量账本、还没建账的会话都不碰——
     // 后者要走下面的 late-build 首次建账，别抢在它前面把账本写掉。
@@ -481,6 +1004,9 @@ async function main() {
     }
     // 自己的后台会话：整条收尾/补账/画像都不做，直接安静退出（否则会无限派生下一段会话）。
     if (out.skip === 'internal-session') return log({ event, session: sid, action: 'skip', reason: 'internal-session' });
+    // 前台补账：源会话在这里把欠项投进补账工队列；补账工自己的前台会话在下面接单。
+    try { maybeBookkeeperDispatch(sid, cwd); } catch { /* 派活失败不影响本轮收尾 */ }
+    try { maybeFinishBookkeeperRound(sid); } catch { /* 收口失败不影响本轮收尾 */ }
     if (!out.skip) {
       reason = out.reason; action = 'closeout-prompt'; meta = { remaining: out.remaining, units: out.units };
     } else if (!currentIsLive(sid, input.transcript_path)) {
@@ -502,7 +1028,7 @@ async function main() {
       // 画像也走同一档位：压缩时的宿主（WorkBuddy）Stop 不派画像，改到压缩边界随简报提，
       // 免得「总结机制不占了、画像那条子代理还在占前台」。
       const rp = resolvePrefs(STORE, { runner: runnerOf(sid), sessionId: sid });
-      if (rp.profileCadence !== 'off' && rp.closeoutCadence !== 'compact') {
+      if (rp.foreground !== 'off' && rp.profileCadence !== 'off' && rp.closeoutCadence !== 'compact') {
         const pd = profileDue(STORE);
         if (pd.due) {
           // 2026-11-14 用户口径：接了模型后端就全面接管，画像也不派 Agent——交给后台循环。
@@ -519,6 +1045,26 @@ async function main() {
         }
       }
     } catch { /* 画像检查失败不影响收尾 */ }
+    // 后台失败只在下一轮带回前台一次：用户要看得见「哪个接口/模型为什么不能用」。
+    try {
+      const lc = readLlm(STORE);
+      const issue = lc.configured ? lastCloseout(STORE, sid) : null;
+      // 后台正在补账时，结果文件还是上一轮的：等这轮写完再报，免得旧失败反复顶到前台。
+      const running = closeoutLocks(STORE).some((x) => x.session === String(sid).slice(0, 8));
+      if (issue && (issue.error || issue.failures?.length) && running) {
+        log({ event, session: sid, action: 'closeout-error-deferred', at: issue.at });
+      } else if (issue && (issue.error || issue.failures?.length)) {
+        const markFile = path.join(STORE, sid, 'closeout-error-prompt.json');
+        let seen = null;
+        try { seen = JSON.parse(fs.readFileSync(markFile, 'utf8')); } catch { /* 首次 */ }
+        if (seen?.at !== issue.at) {
+          const line = `[convledger · 后台补账失败] ${issue.error || issue.failures.join('；')}。完整尝试记录在「模型配置」页；请向用户说明当前接口与模型状态，修复前不要假装已补账。`;
+          reason = reason ? `${reason}\n\n${line}` : line;
+          action = action ?? 'closeout-error';
+          fs.writeFileSync(markFile, JSON.stringify({ at: issue.at }, null, 1));
+        }
+      }
+    } catch { /* 失败提醒不能拖垮收尾 */ }
     // 已接模型：把剩余欠项（综述/收尾/阶段/记忆/画像）交给后台循环，当前对话不再逐项派 Agent。
     try { maybeAutoSpawn(sid, cwd); } catch { /* 起不来就保持安静，别把异常甩给宿主 */ }
     if (!reason) return log({ event, session: sid, action: 'skip', ...meta });
@@ -556,6 +1102,8 @@ async function main() {
   if (freshContext && !out.foreign) {
     try {
       const rp = resolvePrefs(STORE, { runner: runnerOf(sid), sessionId: sid });
+      // 前台补账：压缩边界也触发一次派活（幂等去重，不会重复拉起）。补账工不需要有对话。
+      try { maybeBookkeeperDispatch(sid, cwd); } catch { /* 派活失败不影响简报注入 */ }
       // 收尾档位也是独立的一档：压缩时不在 Stop 拦，但要在压缩边界把这条收尾任务交出去。
       // 已接模型 → 交给后台循环（不派 Agent）；没接 → 老路交给后台工作会话。
       if (rp.closeoutCadence === 'compact' && cwd) {
@@ -563,15 +1111,17 @@ async function main() {
         let llmConfigured = false;
         try { const lc = readLlm(STORE); llmConfigured = !!(lc.configured && lc.enabled !== false); } catch { /* 按没接 */ }
         if (llmConfigured) {
-          const started = spawnAuto(sid);
+          const started = spawnAuto(sid, runnerOf(sid));
           text += started
             ? `收尾档位「压缩时」——已交给后台模型静默收尾（closeout --auto 已起，结果写 tool/out/store/closeout-result-*.json）——**当前对话不要补收尾**。\n`
             : `收尾档位「压缩时」——后台收尾循环已在跑（锁未过期），等它补完即可，当前对话不要插手。\n`;
+        } else if (rp.foreground === 'off') {
+          text += `收尾档位「压缩时」——零前台：本会话的新记录还没并入项目任务，欠项留着（convledger outstanding 可查；接上模型后端后由后台静默补）。\n`;
         } else {
           text += `收尾档位「压缩时」——本会话的新记录还没并入项目任务：把 convledger sync --prepare --project ${key} --session ${sid.slice(0, 8)} → --put 交给后台工作会话。\n`;
         }
       }
-      if (rp.summaryCadence === 'compact') {
+      if (rp.foreground !== 'bookkeeper' && rp.summaryCadence === 'compact') {
         const o = outstandingFor({ storeRoot: STORE, sessionId: sid, cwd: cwd ?? null });
         const items = o.items ?? [];
         const missing = o.missingBlocks ?? [];
@@ -579,16 +1129,13 @@ async function main() {
         const autoOn = !!(lc.configured && lc.enabled !== false);
         const autoOff = lc.enabled === false;
         // 总闸关了（autoOff）：综述欠项一行列都不出——LLM 与当前 Agent 都不再补，欠项留着。
-        if (items.length && !autoOff) {
+        if (items.length && !autoOff && !autoOn && rp.foreground === 'off') {
+          text += `补账档位「压缩时」——零前台：本会话还有 ${items.length} 项欠项未补，留着不派（convledger outstanding 可查；接上模型后端后由后台静默补）。\n`;
+        } else if (items.length && !autoOff) {
           text += `补账档位「压缩时」——本会话该补 ${items.length} 项：\n`;
           if (autoOn) {
-            const lock = tryLock(STORE, sid);
-            if (lock) {
-              spawn(process.execPath, [path.join(TOOL_ROOT, 'bin', 'convledger.mjs'),
-                'closeout', '--auto', '--session', sid, '--store', STORE], {
-                detached: true, stdio: 'ignore', windowsHide: true,
-                cwd: TOOL_ROOT,
-              }).unref();
+            const started = spawnAuto(sid, runnerOf(sid));
+            if (started) {
               text += `· 块综述缺 ${missing.length} 块：已交给后台模型静默补（convledger closeout --auto 已起，结果写 tool/out/store/closeout-result-*.json）——**当前对话不要补综述**。\n`;
             } else {
               text += `· 块综述缺 ${missing.length} 块：后台补账循环已在跑（锁未过期），等它补完即可，当前对话不要插手。\n`;
@@ -605,6 +1152,12 @@ async function main() {
       }
     } catch { /* 自检失败不影响注入 */ }
   }
+  // 补账工自己的前台会话在这里接单：brief 注入当前对话，用宿主自己的登录态与额度做账。
+  // 命令手册：不另开子代理、不 detached 调宿主 CLI，避免中转代理触发平台风控。
+  try {
+    const bkBrief = takeBookkeeperBrief(runnerOf(sid), sid);
+    if (bkBrief) text += `\n[convledger · 前台补账任务：就在本会话里完成，用你自己的额度]\n${bkBrief}\n`;
+  } catch { /* 队列读不到不影响原本的简报注入 */ }
   emit(event, text);
   log({ event, session: sid, ledger: String(out.owner).slice(0, 8), foreign: !!out.foreign,
     action: 'inject', tokens: tok(text), truncated: out.truncated, ms: Date.now() - t0, ...evInfo });

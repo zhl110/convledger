@@ -9,9 +9,9 @@ import { CHAP_MIN_PHASES } from './cost.mjs';
 import { draftPhaseRanges } from './brief.mjs';
 import { memoryDue } from './profile-auto.mjs';
 
-export function outstandingFor({ storeRoot, sessionId, cwd = null }) {
+export function outstandingFor({ storeRoot, sessionId, cwd = null, memory = true }) {
   const dir = storeDir(storeRoot, sessionId);
-  const v = readView(dir);
+  const v = readView(dir, { organizeOnly: true });
   const key = cwd ? projectKey(cwd) : null;
   let state = { candidates: [] };
   if (key) { try { state = readState(storeRoot, key).state; } catch { /* 项目还没状态 */ } }
@@ -55,15 +55,17 @@ export function outstandingFor({ storeRoot, sessionId, cwd = null }) {
   // 记忆归纳（PRD-memory §十二）：看增量不看日历。这里只报「攒够了」，不催每轮——
   // 增量没涨就不出现，所以它天然不会变成噪音。
   let memDue = null;
-  try {
-    memDue = memoryDue(storeRoot, key);
-    if (memDue.project.due) {
-      items.push(`项目记忆该归纳了（自上次归纳新增 ${memDue.project.lessons} 条带经验的块、${memDue.project.sessions} 个会话）：memory --digest --project ${key} → memory --put -`);
-    }
-    if (memDue.user.due) {
-      items.push(`用户画像该更新了（自上次新增 ${memDue.user.sessions} 个会话）：memory --digest --class 画像 → memory --put - --scope user`);
-    }
-  } catch { /* 判定失败不影响其它欠项 */ }
+  if (memory) {
+    try {
+      memDue = memoryDue(storeRoot, key);
+      if (memDue.project.due) {
+        items.push(`项目记忆该归纳了（自上次归纳新增 ${memDue.project.lessons} 条带经验的块、${memDue.project.sessions} 个会话）：memory --digest --project ${key} → memory --put -`);
+      }
+      if (memDue.user.due) {
+        items.push(`用户画像该更新了（自上次新增 ${memDue.user.sessions} 个会话）：memory --digest --class 画像 → memory --put - --scope user`);
+      }
+    } catch { /* 判定失败不影响其它欠项 */ }
+  }
   return {
     ok: !items.length, project: key, session: sessionId,
     blocks: v.steps.length, missingBlocks, missingTitles, tail, liveTail, liveBlocks, draftRanges,

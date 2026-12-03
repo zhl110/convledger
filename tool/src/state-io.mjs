@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { createState, validateState, projectView, SCHEMA } from './progress.mjs';
+import { createState, validateState, SCHEMA } from './progress.mjs';
 import { projectKey } from './current.mjs';
+import { buildProjectPointer } from './project-context.mjs';
 
 export const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -134,20 +135,12 @@ export function updateState(root, projectKey, fn) {
   }
 }
 
-/** brief 里的一行项目指针：预算内只给任务版本、计数、最近欠项与命令。
- *  没有任务状态的项目返回 null——brief 不替空项目编进度。 */
+/** brief 里的一行项目指针：只读单个项目状态，完整上下文留给显式命令与后台缓存。
+ *  没有任务状态或指针超预算时返回 null——不替空项目编进度，也不破坏会话注入。 */
 export function projectBriefLine(root, cwd) {
   try {
     const key = projectKey(cwd);
     if (!fs.existsSync(stateFile(root, key))) return null;
-    const state = readState(root, key).state;
-    const v = projectView(state);
-    if (!v.tasks.length) return null;
-    const c = v.counts.project;
-    const pending = v.tasks
-      .filter((t) => t.status === 'active' || t.status === 'blocked' || t.status === 'awaiting-verification')
-      .slice(0, 3)
-      .map((t) => `${t.id} ${t.short}${t.nextAction ? `：${t.nextAction}` : ''}`);
-    return `项目任务（r${state.revision}）：完成 ${c.done}/${c.inScope} · 进行中 ${c.active} · 待验证 ${c.awaiting} · 欠项：${pending.join('；') || '—'}（convledger progress --project ${key}）`;
+    return buildProjectPointer(root, key, { cwd }).pointer;
   } catch { return null; }
 }

@@ -21,8 +21,9 @@ html, body { margin: 0; height: 100%; }
 body {
   background: radial-gradient(1200px 600px at 70% -10%, #12203a 0%, var(--bg) 60%), var(--bg);
   color: var(--fg);
-  font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
+  font-family: "Allo UI", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   font-size: 14px;
+  font-weight: 500;
   display: flex;
   flex-direction: column;
 }
@@ -39,7 +40,7 @@ header {
   z-index: 2;
 }
 .brand { display: inline-flex; align-items: center; font-weight: 600; letter-spacing: .3px; white-space: nowrap; }
-.brand span { color: var(--muted); font-weight: 400; margin-left: 8px; font-size: 13px; }
+.brand span { color: var(--muted); font-weight: 500; margin-left: 8px; font-size: 13px; }
 #q {
   flex: 1;
   max-width: 420px;
@@ -181,3 +182,4 @@ footer {
 .prow:hover { border-color: var(--accent); }
 .prow b { font-size: 14px; }
 .pmeta { color: var(--muted); font-size: 12px; }
+.state-failed { color: #a33; }

@@ -28,13 +28,23 @@ export function linkOnPath(p) {
   return null;
 }
 
-export function skillTargets({ home = os.homedir(), env = process.env, clients = null } = {}) {  const all = [
-    { client: 'qoder', dir: path.join(env.QODER_CONFIG_DIR || path.join(home, '.qoder'), 'skills', 'convledger') },
+export function skillTargets({ home = os.homedir(), env = process.env, clients = null } = {}) {  const qoderCnDir = env.QODER_CN_CONFIG_DIR || path.join(home, '.qoder-cn');
+  const qoderEnv = env.QODER_CONFIG_DIR;
+  // Qoder CN 会把 QODER_CONFIG_DIR 指向自己；标准 Qoder 的副本不能被这条别名吞掉。
+  const qoderDir = qoderEnv && path.resolve(qoderEnv) !== path.resolve(qoderCnDir)
+    ? qoderEnv
+    : path.join(home, '.qoder');
+  const all = [
+    { client: 'qoder', dir: path.join(qoderDir, 'skills', 'convledger') },
+    { client: 'qoder-cn', dir: path.join(qoderCnDir, 'skills', 'convledger') },
     { client: 'claude-code', dir: path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'skills', 'convledger') },
     { client: 'workbuddy', dir: path.join(env.WORKBUDDY_CONFIG_DIR || path.join(home, '.workbuddy'), 'skills', 'convledger') },
     { client: 'opencode', dir: path.join(env.OPENCODE_CONFIG_DIR || path.join(home, '.config', 'opencode'), 'skills', 'convledger') },
     // Codex 也认用户级 skills（~/.codex/skills/.system 就是它自己装的那批）；但它还不是账本来源。
     { client: 'codex', dir: path.join(env.CODEX_HOME || path.join(home, '.codex'), 'skills', 'convledger') },
+    // 未适配但认 skills 的两家（2026-11-25 从安装包取证：.trae-cn/skills、.codebuddy/skills）。
+    { client: 'trae-cn', dir: path.join(env.TRAE_CONFIG_DIR || path.join(home, '.trae-cn'), 'skills', 'convledger') },
+    { client: 'codebuddy', dir: path.join(env.CODEBUDDY_HOME || home, '.codebuddy', 'skills', 'convledger') },
   ];
   if (!clients || clients === 'all') return all;
   const want = String(clients).split(',').map((s) => s.trim()).filter(Boolean);
@@ -49,7 +59,7 @@ export function main(argv = process.argv.slice(2)) {
   //
   // 两种链接形状都要认，认错的代价是删掉别人的真本（真机踩过两次）：
   //   1) 目录自己是链接／Junction —— 只解除链接，不许顺着它删里面的文件；
-  //   2) 目录的**父级**是链接（例：~/.codex/skills -> ~/agent-hub/skills）——
+  //   2) 目录的**父级**是链接（例：~/.codex/skills -> <workspace>/agent-hub/skills）——
   //      此时 dir 看上去是普通目录，其实是共享真本本身，删它等于删光所有宿主的正本。
   //      这种挂载单家卸载无从下手，只能如实拒绝，让人自己去动那一层链接。
   if (argv.includes('--remove')) {
@@ -88,7 +98,7 @@ export function main(argv = process.argv.slice(2)) {
       for (const d of [dir, path.dirname(dir)]) { try { fs.rmdirSync(d); } catch { /* 非空就留着 */ } }
       console.log(`✓ ${c} 已卸载：删掉 ${dest}`);
     }
-    return skipped ? 0 : 0;   // 拒绝穿透不是安装器的失败，是这次卸载的边界；回执已写清
+    return skipped ? 1 : 0;
   }
   if (!fs.existsSync(src)) {
     console.error(`✗ 找不到正本 ${src}`);
@@ -108,7 +118,7 @@ export function main(argv = process.argv.slice(2)) {
   }
   const targets = skillTargets({ clients: client });
   if (!targets.length) {
-    console.error(`✗ --client ${client} 没有对应的宿主（qoder / claude-code / workbuddy / opencode / codex / all）`);
+    console.error(`✗ --client ${client} 没有对应的宿主（qoder / qoder-cn / claude-code / workbuddy / opencode / codex / trae-cn / codebuddy / all）`);
     return 1;
   }
   if (check) {

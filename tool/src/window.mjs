@@ -186,7 +186,7 @@ export function indexWindowed(mainFile, { storeRoot, grow = false, full = false 
     return { built: null, action: 'done', window: plan.cursor, segs: old?.ledger?.segments?.length ?? 0 };
   }
   const s = readSlice(mainFile, plan.slice);
-  const runner = detectAdapter(s.metaRecords.slice(0, 40))?.id ?? old?.ledger?.runner ?? 'unknown';
+  const runner = detectAdapter(s.metaRecords.slice(0, 40), mainFile)?.id ?? old?.ledger?.runner ?? 'unknown';
   const built = build(mainFile, {
     storeRoot,
     slice: { ...s, runner, info: { ...s.info, ...plan.cursor, action: plan.action } },

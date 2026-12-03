@@ -5,21 +5,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { lessonsOf } from './lessons.mjs';
 import { readPhases } from './phases.mjs';
-import { readProjectMemories, readUserMemories } from './memories.mjs';
-import { projectKey } from './projects.mjs';
+import { readProjectMemories, readUserMemories, memoryContext, userContext, applyFreshness, memoryEnvelope } from './memories.mjs';
+import { projectKey, projectsOf } from './projects.mjs';
+import { sha } from './lib.mjs';
 
 function sessionsOf(storeRoot, key) {
   const out = [];
-  let names = [];
-  try { names = fs.readdirSync(storeRoot); } catch { return out; }
-  for (const d of names) {
-    const f = path.join(storeRoot, d, 'ledger.json');
-    if (!fs.existsSync(f)) continue;
-    try {
-      const l = JSON.parse(fs.readFileSync(f, 'utf8'));
-      if (!l.cwd || projectKey(String(l.cwd)) !== key) continue;
-      out.push({ id: d, at: Date.parse(l.builtAt ?? '') || 0 });
-    } catch { /* 坏账本跳过，别让一个目录拖垮整页 */ }
+  const names = fs.readdirSync(storeRoot, { withFileTypes: true });
+  for (const entry of names) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(storeRoot, entry.name);
+    let l;
+    try { l = JSON.parse(fs.readFileSync(path.join(dir, 'ledger.json'), 'utf8')); }
+    catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+    if (!l.cwd || projectKey(String(l.cwd)) !== key) continue;
+    out.push({ id: entry.name, at: Date.parse(l.builtAt ?? '') || 0 });
   }
   out.sort((a, b) => b.at - a.at);
   return out;
@@ -31,14 +31,14 @@ export function projectExperience(storeRoot, key, { maxSessions = 8, maxLessons 
   const sessions = sessionsOf(storeRoot, key);
   const picked = sessions.slice(0, maxSessions);
   const groups = new Map();
+  const stale = [];
   let total = 0;
   for (const s of picked) {
     const dir = path.join(storeRoot, s.id);
-    let phases = [];
-    try { phases = readPhases(dir).phases ?? []; } catch { /* 没阶段表就归到「未划阶段」 */ }
-    let rows;
-    try { rows = lessonsOf(dir, { limit: 200 }); } catch { continue; }
+    const phases = readPhases(dir).phases ?? [];
+    const rows = lessonsOf(dir, { limit: 200 });
     total += rows.total;
+    stale.push(...(rows.stale ?? []).map((row) => ({ sid: s.id, ...row })));
     for (const row of rows.rows) {
       // 块的 step 落在阶段的步区间里就算这一程；插曲块没有主线步编号，归「未划阶段」。
       const p = row.step == null ? null : phases.find((x) => x.from <= row.step && row.step <= x.to);
@@ -51,7 +51,8 @@ export function projectExperience(storeRoot, key, { maxSessions = 8, maxLessons 
           label, items: []
         });
       }
-      groups.get(gk).items.push({ step: row.step, block: row.block, title: row.title, lesson: row.lesson, need: row.need });
+      const validity = row.from ? 'verified' : 'unverified';
+      if (validity === 'verified') groups.get(gk).items.push({ step: row.step, block: row.block, title: row.title, lesson: row.lesson, need: row.need, basis: 'model', validity });
     }
   }
   // 新的阶段在前；总条数封顶，避免项目页把几十本账的经验一次铺开。
@@ -67,28 +68,36 @@ export function projectExperience(storeRoot, key, { maxSessions = 8, maxLessons 
     g.count = g.items.length;
     out.push(g);
   }
-  return { sessions: picked.length, total, totalGroups, groups: out, sig: `${picked.length}:${total}:${out.length}:${budget}` };
+  const sig = sha(JSON.stringify({ sessions: picked.map((s) => s.id), total, totalGroups, groups: out, stale }));
+  return { sessions: picked.length, total, totalGroups, groups: out, staleCount: stale.length, sig };
 }
 
 const pickClass = (entries, cls) => (entries ?? [])
   .filter((e) => e?.class === cls)
-  .map((e) => ({ id: e.id, text: e.text, at: e.at ?? null, topic: e.topic ?? null, dimension: e.dimension ?? null, evidence: Array.isArray(e.evidence) ? e.evidence : [] }));
+  .map((e) => ({ id: e.id, text: e.text, at: e.at ?? null, topic: e.topic ?? null, dimension: e.dimension ?? null, evidence: Array.isArray(e.evidence) ? e.evidence : [], ...memoryEnvelope(e) }));
 
-/** 记忆表原样搬出来，不在这里判新鲜——失效判定在 memories 模块，页面只显示表里有的。
- *  空就返回空数组，页面写「0 条」并给出写入口，不编。 */
+/** 记忆表按现有锚点规则过滤；读表失败向上抛，由 worker 标失败而不是伪装成空表。 */
 export function projectProfile(storeRoot, key) {
-  let project = { 经验: [], 规则: [], 探索: [], 进度: [] };
-  let user = { 画像: [], 规则: [] };
-  try {
-    const t = readProjectMemories(storeRoot, key);
-    project = { 经验: pickClass(t.entries, '经验'), 规则: pickClass(t.entries, '规则'), 探索: pickClass(t.entries, '探索'), 进度: pickClass(t.entries, '进度') };
-  } catch { /* 表读不了就按空表展示，写入口照写 */ }
-  try {
-    const u = readUserMemories(storeRoot);
-    user = { 画像: pickClass(u.entries, '画像'), 规则: pickClass(u.entries, '规则') };
-  } catch { /* 同上 */ }
-  const n = Object.values(project).reduce((a, b) => a + b.length, 0) + user.画像.length + user.规则.length;
-  return { project, user, sig: String(n) };
+  const resolvedProject = projectsOf(storeRoot, { withSteps: false }).projects.find((p) => p.key === key);
+  if (!resolvedProject) throw new Error(`项目身份不可用：${key}`);
+  const table = readProjectMemories(storeRoot, key);
+  const projectFresh = applyFreshness(memoryContext(storeRoot, resolvedProject), table.entries);
+  const userTable = readUserMemories(storeRoot);
+  const userFresh = applyFreshness(userContext(storeRoot), userTable.entries);
+  const projectRows = projectFresh.live.map((e) => ({ ...e, ...memoryEnvelope(e) }));
+  const userRows = userFresh.live.map((e) => ({ ...e, ...memoryEnvelope(e) }));
+  const project = {
+    经验: pickClass(projectRows.filter((e) => e.validity === 'verified'), '经验'), 规则: pickClass(projectRows.filter((e) => e.validity === 'verified'), '规则'),
+    探索: pickClass(projectRows.filter((e) => e.validity === 'verified'), '探索'), 进度: pickClass(projectRows.filter((e) => e.validity === 'verified'), '进度'),
+  };
+  const user = { 画像: pickClass(userRows.filter((e) => e.validity === 'verified'), '画像'), 规则: pickClass(userRows.filter((e) => e.validity === 'verified'), '规则') };
+  const stale = { project: projectFresh.stale, user: userFresh.stale };
+  const excluded = {
+    project: [...projectFresh.stale.map((e) => ({ ...e, ...memoryEnvelope(e, { freshness: e.stale }) })), ...projectRows.filter((e) => e.validity !== 'verified')],
+    user: [...userFresh.stale.map((e) => ({ ...e, ...memoryEnvelope(e, { freshness: e.stale }) })), ...userRows.filter((e) => e.validity !== 'verified')],
+  };
+  const staleCount = { project: excluded.project.length, user: excluded.user.length };
+  return { project, user, excluded, staleCount, sig: sha(JSON.stringify({ project, user, stale, excluded })) };
 }
 
 /** 单会话笔记：给「导出成 Markdown、以后回档」用。只写已有的事实，缺就写缺。 */

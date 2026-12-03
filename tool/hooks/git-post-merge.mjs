@@ -74,9 +74,33 @@ export function removeGitHook(repo = REPO) {
   return { ok: true, action: 'trimmed', file };
 }
 
+function recordedHubPort(tool) {
+  try {
+    const port = Number(JSON.parse(fs.readFileSync(path.join(tool, 'out', 'hub.json'), 'utf8')).port);
+    if (Number.isInteger(port) && port >= 1024 && port <= 65535) return port;
+  } catch { /* 没记录就用默认端口 */ }
+  return 8765;
+}
+
+function updateOwnsLock(tool) {
+  const token = process.env.CONVLEDGER_UPGRADE_LOCK;
+  if (!token) return false;
+  try {
+    const row = JSON.parse(fs.readFileSync(path.join(tool, 'out', 'state', 'upgrade.lock'), 'utf8'));
+    return row.token === token;
+  } catch { return false; }
+}
+
 /** git 调到这里：pull/merge 已经落地，HEAD 是新的。同步执行，避免 detached 子进程被命令会话清理。 */
 export function runPostMerge(tool = TOOL) {
-  const r = spawnSync(process.execPath, [CLI, 'upgrade'], {
+  if (updateOwnsLock(tool)) return { ok: true, status: 0, skipped: 'update 外层接管同步' };
+  const port = process.env.CONVLEDGER_HUB_PORT === undefined
+    ? recordedHubPort(tool) : Number(process.env.CONVLEDGER_HUB_PORT);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    return { ok: false, status: null, error: `CONVLEDGER_HUB_PORT 无效：${process.env.CONVLEDGER_HUB_PORT}` };
+  }
+  const cli = path.join(tool, 'src', 'cli.mjs');
+  const r = spawnSync(process.execPath, [cli, 'upgrade', '--port', String(port)], {
     cwd: tool, stdio: 'inherit', windowsHide: true, timeout: 180000,
   });
   return { ok: r.status === 0, status: r.status, error: r.error?.message ?? null };
@@ -97,6 +121,9 @@ if (isMain) {
     console.log(`✓ git post-merge ${r.action}：${r.file}`);
   } else {
     const r = runPostMerge();
-    if (!r.ok) console.error(`[convledger] 拉完自动升级没跑成（status ${r.status}${r.error ? ` · ${r.error}` : ''}），可手动跑 convledger upgrade`);
+    if (!r.ok) {
+      console.error(`[convledger] 拉完自动升级没跑成（status ${r.status}${r.error ? ` · ${r.error}` : ''}），可手动跑 convledger upgrade`);
+      process.exitCode = Number.isInteger(r.status) && r.status > 0 ? r.status : 1;
+    }
   }
 }

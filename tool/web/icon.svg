@@ -1,19 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="convledger">
-  <!-- 账本 / 气泡轮廓：左边双线读作书脊，底左是对话尾巴 -->
-  <g fill="none" stroke="currentColor" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M74 54 H186 C204 54 216 66 216 84 V160 C216 178 204 190 186 190 H120 L96 212 V190 H74 C56 190 44 178 44 160 V84 C44 66 56 54 74 54 Z"/>
-    <path d="M58 84 V160" opacity=".55" stroke-width="9"/>
-    <path d="M108 160 L184 106" stroke-width="11"/>
-    <path d="M184 108 V132" stroke-width="11"/>
-    <path d="M108 160 H172" stroke-width="11"/>
-    <path d="M172 160 H196" stroke-width="9"/>
-    <path d="M184 160 V182" stroke-width="9"/>
-    <path d="M172 171 Q184 186 196 171" stroke-width="9"/>
-  </g>
-  <!-- 节点：两个实心（对话→结构），一个空心环落在锚点上方（锚点） -->
-  <g fill="currentColor">
-    <circle cx="108" cy="160" r="13"/>
-    <circle cx="184" cy="106" r="13"/>
-  </g>
-  <circle cx="184" cy="141" r="7" fill="none" stroke="currentColor" stroke-width="7"/>
+  <title>convledger · 账本锚点</title>
+  <rect width="256" height="256" rx="56" fill="#111111"/>
+  <path d="M52 64 Q52 48 68 48 H188 Q204 48 204 64 V180 Q204 196 188 196 H124 L98 218 V196 H68 Q52 196 52 180 Z" fill="#F5F5F5"/>
+  <path d="M76 68 V176" fill="none" stroke="#111111" stroke-width="8" stroke-linecap="round" opacity=".18"/>
+  <path d="M94 164 L150 108 L198 140" fill="none" stroke="#111111" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="94" cy="164" r="11" fill="#111111"/>
+  <circle cx="150" cy="108" r="11" fill="#111111"/>
+  <circle cx="198" cy="140" r="13" fill="#D53740"/>
+  <path d="M198 153 V178 M186 174 Q198 190 210 174" fill="none" stroke="#D53740" stroke-width="10" stroke-linecap="round"/>
 </svg>

@@ -12,6 +12,7 @@ import { opencodeDb } from './opencode.mjs';
 import { indexWindowed } from './window.mjs';
 import { storeDir } from './store.mjs';
 import { probeHub, hubFile } from './map.mjs';
+import { bodyEvidence } from './discover.mjs';
 
 const require = createRequire(import.meta.url);
 const TOOL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -27,13 +28,21 @@ export function nodeFacts() {
 }
 
 const HOSTS = [
-  { id: 'qoder', label: 'Qoder', source: (h) => `${h}/.qoder/projects`, conf: (h, env) => env.QODER_CONFIG_DIR || `${h}/.qoder`, skill: true, hooks: true },
-  { id: 'claude-code', label: 'Claude Code', source: (h) => `${h}/.claude/projects`, conf: (h, env) => env.CLAUDE_CONFIG_DIR || `${h}/.claude`, skill: true, hooks: true },
-  { id: 'workbuddy', label: 'WorkBuddy', source: (h) => `${h}/.workbuddy/projects`, conf: (h, env) => env.WORKBUDDY_CONFIG_DIR || `${h}/.workbuddy`, skill: true, hooks: true },
+  { id: 'qoder', label: 'Qoder', source: (h, env) => `${env.QODER_CONFIG_DIR || `${h}/.qoder`}/projects`, conf: (h, env) => env.QODER_CONFIG_DIR || `${h}/.qoder`, skill: true, hooks: true },
+  { id: 'qoder-cn', label: 'Qoder CN', source: (h, env) => `${env.QODER_CN_CONFIG_DIR || `${h}/.qoder-cn`}/projects`, conf: (h, env) => env.QODER_CN_CONFIG_DIR || `${h}/.qoder-cn`, skill: true, hooks: true },
+  { id: 'claude-code', label: 'Claude Code', source: (h, env) => `${env.CLAUDE_CONFIG_DIR || `${h}/.claude`}/projects`, conf: (h, env) => env.CLAUDE_CONFIG_DIR || `${h}/.claude`, skill: true, hooks: true },
+  { id: 'workbuddy', label: 'WorkBuddy', source: (h, env) => `${env.WORKBUDDY_CONFIG_DIR || `${h}/.workbuddy`}/projects`, conf: (h, env) => env.WORKBUDDY_CONFIG_DIR || `${h}/.workbuddy`, skill: true, hooks: true },
   { id: 'opencode', label: 'OpenCode', source: (h, env) => fwd(opencodeDb(env)), conf: (h, env) => env.OPENCODE_CONFIG_DIR || `${h}/.config/opencode`, skill: true, hooks: true, sqlite: true },
   // Codex 已有会话源（rollout），但还没接成账本来源；先让它出现在体检与状态页里。
   { id: 'codex', label: 'Codex', source: (h, env) => `${env.CODEX_HOME || `${h}/.codex`}/sessions`, conf: (h, env) => env.CODEX_HOME || `${h}/.codex`, skill: true, hooks: true },
 ];
+
+function sourceHasContent(source) {
+  try {
+    const st = fs.statSync(source);
+    return st.isFile() ? st.size > 0 : st.isDirectory() && bodyEvidence(source);
+  } catch { return false; }
+}
 
 /** 宿主的源与配置目录都按 HOME/env 推出来；sessions 只为计数（可注入测试）。
  *  计数只认"这台机器上真有源"的那些：OpenCode 的账本源自仓库内的投影缓存，源库不在这台
@@ -43,15 +52,20 @@ export function hostRows({ sessions = [], home = HOME, env = process.env, sqlite
   return HOSTS.map((h) => {
     const source = fwd(h.source(home, env));
     const conf = h.conf ? fwd(h.conf(home, env)) : null;
-    const hostFound = conf ? fs.existsSync(conf) : fs.existsSync(source);
+    const configured = !!(conf && fs.existsSync(conf));
     const found = fs.existsSync(source);
+    const sourceEvidence = sourceHasContent(source);
+    // 接入器会创建配置目录；只有源目录或宿主原生配置/业务内容才算本体。
+    const hostFound = sourceEvidence || !!(conf && bodyEvidence(conf));
     const n = found ? by[h.id] ?? 0 : 0;
     return {
       id: h.id, label: h.label, source, conf,
       sessions: n,
       cached: found ? 0 : by[h.id] ?? 0,
       sourceFound: found,
+      sourceEvidence,
       hostFound,
+      configured,
       canSkill: !!h.skill && !!conf && hostFound,
       canHook: !!h.hooks && hostFound && (!h.sqlite || sqlite),
       sqliteOnly: !!h.sqlite,
@@ -143,7 +157,7 @@ export function shortcutPs(root) {
       + `$s.Arguments='"${q(path.join(root, 'tool', 'open-app.vbs'))}"';`
       + `$s.WorkingDirectory='${q(root)}';`
       + "$s.Description='Open the convledger app window';"
-      + `$s.IconLocation='${q(path.join(root, 'tool', 'web', 'convledger.ico'))},0';`
+      + `$s.IconLocation='${q(path.join(root, 'tool', 'web', 'convledger-v3.ico'))},0';`
       + '$s.Save();Write-Output $p}',
   ].join('; ');
   return "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ErrorActionPreference='Stop';"
@@ -276,12 +290,12 @@ export function appProfileDir() {
 export function focusAppWindow(profile = appProfileDir(), { platform = process.platform } = {}) {
   if (platform !== 'win32') return null;
   const ps = "$ErrorActionPreference='Stop';"
-    + "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class CW{[DllImport(\"user32.dll\")]public static extern bool SetForegroundWindow(IntPtr h);[DllImport(\"user32.dll\")]public static extern bool ShowWindow(IntPtr h,int n);}';"
-    + "$h=[IntPtr]::Zero;$wd=0;"
-    // 只认应用窗专用 profile。普通 Edge/Chrome 里打开的 convledger 页面也会带
-    // 「convledger」标题，按标题兜底会把浏览器主窗误当应用窗，反而挡住真正开窗。
-    + "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -match 'app-profile' } | ForEach-Object { if($h -eq [IntPtr]::Zero){ $pr=Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; if($pr -and $pr.MainWindowHandle -ne 0){$h=$pr.MainWindowHandle;$wd=$pr.Id} } };"
-    + "if($h -ne [IntPtr]::Zero){[CW]::ShowWindow($h,9)|Out-Null;[CW]::SetForegroundWindow($h)|Out-Null;Write-Output ('FOCUSED '+$wd)} else {Write-Output 'NONE'}";
+    + "Add-Type -TypeDefinition 'using System;using System.Collections.Generic;using System.Runtime.InteropServices;using System.Text;public class CW{[StructLayout(LayoutKind.Sequential)]public struct RECT{public int Left,Top,Right,Bottom;}public delegate bool EnumProc(IntPtr h,IntPtr l);[DllImport(\"user32.dll\")]public static extern bool EnumWindows(EnumProc cb,IntPtr l);[DllImport(\"user32.dll\")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);[DllImport(\"user32.dll\",CharSet=CharSet.Unicode)]public static extern int GetClassName(IntPtr h,StringBuilder s,int n);[DllImport(\"user32.dll\")]public static extern bool IsWindowVisible(IntPtr h);[DllImport(\"user32.dll\")]public static extern bool GetWindowRect(IntPtr h,out RECT r);[DllImport(\"user32.dll\")]public static extern bool ShowWindow(IntPtr h,int n);[DllImport(\"user32.dll\")]public static extern bool SetForegroundWindow(IntPtr h);public static IntPtr Find(HashSet<uint> ids){IntPtr best=IntPtr.Zero;long area=0;EnumWindows(delegate(IntPtr h,IntPtr l){uint pid;GetWindowThreadProcessId(h,out pid);if(!ids.Contains(pid))return true;var s=new StringBuilder(256);GetClassName(h,s,s.Capacity);if(s.ToString()!=\"Chrome_WidgetWin_1\"||!IsWindowVisible(h))return true;RECT r;if(!GetWindowRect(h,out r)||r.Right<=0||r.Bottom<=0)return true;long a=(long)(r.Right-r.Left)*(r.Bottom-r.Top);if(a>area){area=a;best=h;}return true;},IntPtr.Zero);return best;}}';"
+    + "$ids=New-Object System.Collections.Generic.HashSet[uint32];"
+    // Edge 的根进程可能始终没有 MainWindowHandle；按专用 profile 枚举真实可见应用窗。
+    + "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | Where-Object { $_.CommandLine -match 'app-profile' } | ForEach-Object { [void]$ids.Add([uint32]$_.ProcessId) };"
+    + "$h=[CW]::Find($ids);"
+    + "if($h -ne [IntPtr]::Zero){[CW]::ShowWindow($h,9)|Out-Null;[CW]::SetForegroundWindow($h)|Out-Null;$wd=0;[CW]::GetWindowThreadProcessId($h,[ref]$wd)|Out-Null;Write-Output ('FOCUSED '+$wd)} else {Write-Output 'NONE'}";
   const enc = Buffer.from(ps, 'utf16le').toString('base64');
   // 窗口刚起来时主窗口句柄可能还是 0：重试几次再判定「没有」。
   for (let i = 0; i < 3; i++) {
@@ -296,7 +310,7 @@ export function focusAppWindow(profile = appProfileDir(), { platform = process.p
 /** 应用窗专用的浏览器进程还在不在（窗口可能还没长出来）。 */
 export function profileAlive(opts = {}) {
   if ((opts.platform ?? process.platform) !== 'win32') return true;
-  const ps = "$p=Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -match 'app-profile' } | Select-Object -First 1; if($p){'YES'}else{'NO'}";
+  const ps = "$p=Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | Where-Object { $_.CommandLine -match 'app-profile' } | Select-Object -First 1; if($p){'YES'}else{'NO'}";
   const enc = Buffer.from(ps, 'utf16le').toString('base64');
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { encoding: 'utf8', windowsHide: true });
   return /YES/.test(String(r.stdout ?? ''));
@@ -335,8 +349,9 @@ function waitForAppWindow(profile, opts, tries = 24) {
   return null;
 }
 
-/** Windows 通知区域托盘助手：关掉主窗后图标仍留着，左键打开、右键重启/退出。
- *  它不承载页面，也不替代浏览器进程；单实例由 tray.ps1 里的命名互斥量保证。 */
+/** Windows 通知区域托盘助手：关掉主窗后图标仍留着；左键恢复/置前主窗，
+ *  右键自绘圆角菜单（打开/重启/退出）。它不承载页面，也不替代浏览器进程；
+ *  单实例由 tray.ps1 里的命名互斥量保证。 */
 function ensureTray({ env = process.env, platform = process.platform } = {}) {
   if (platform !== 'win32') return;
   if (String(env.CONVLEDGER_NO_TRAY || '') === '1') return;
@@ -372,7 +387,13 @@ export function openAppWindow(url, opts = {}) {
   if (!release) {
     // 另一个入口正在开窗：只等它把窗口长出来并聚焦，绝不再 spawn 第二个浏览器进程。
     let pid = focusAppWindow(profile, opts);
-    if (!pid && win) pid = waitForAppWindow(profile, opts, 24);
+    for (let i = 0; !pid && i < 24 && fs.existsSync(lock); i++) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+      pid = focusAppWindow(profile, opts);
+    }
+    // 首个入口可能已超时或窗口刚被关掉；锁释放后必须重新做一次完整开窗判定，
+    // 不能把“曾经有人正在开”永久报成 pending。
+    if (!pid && !fs.existsSync(lock)) return openAppWindow(url, opts);
     return { app: true, browser: exe, focused: !!pid, pending: !pid, pid: pid ?? undefined };
   }
   try {
@@ -395,14 +416,41 @@ export function openAppWindow(url, opts = {}) {
     const args = [`--app=${url}`, `--user-data-dir=${profile}`, '--disable-extensions',
       '--no-first-run', '--no-default-browser-check'];
     if (first) args.push('--window-size=1280,860');
-    spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    const helper = path.join(TOOL, 'app-window.ps1');
+    if (win) {
+      if (!fs.existsSync(helper)) throw new Error('缺少 app-window.ps1');
+      const helperArgs = ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+        '-ExecutionPolicy', 'Bypass', '-File', helper, '-Root', path.dirname(TOOL)];
+      if (first) helperArgs.push('-First');
+      const env = { ...(opts.env ?? process.env), CONVLEDGER_APP_BROWSER: exe,
+        CONVLEDGER_APP_URL: url, CONVLEDGER_APP_PROFILE: profile };
+      // stdio 必须是 ignore：Edge 由守护程序拉起后会继承 PowerShell 的 stdout/stderr 管道，
+      // 默认 encoding 会一直等这两个句柄关闭，PowerShell 早已退出也被判成 ETIMEDOUT。
+      const result = spawnSync('powershell.exe', helperArgs, { stdio: 'ignore', windowsHide: true,
+        env, timeout: 20000 });
+      if (result.error) throw result.error;
+      if (result.status !== 0) throw new Error(`隐藏启动守护退出码 ${result.status ?? 'unknown'}`);
+    } else {
+      spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    }
     try { fs.writeFileSync(mark, JSON.stringify({ at: Date.now() })); } catch { /* 标记写不了就只靠聚焦 */ }
     // 锁保持到窗口真的长出来；这期间第二个入口只会等待，不会各开一扇。
     if (win) pid = waitForAppWindow(profile, opts, 30);
-    return { app: true, browser: exe, focused: !!pid, pid: pid ?? undefined, spawned: true };
-  } catch {
+    if (win && !pid) throw new Error('应用窗口等待超时');
+    return { app: true, browser: exe, focused: !!pid, pid: pid ?? undefined, spawned: true,
+      log: win ? path.join(TOOL, 'out', 'app-window.log') : undefined };
+  } catch (error) {
+    // 守护超时不等于窗口没开：先认领已经长出来的应用窗，别在浏览器里再开一份，
+    // 更别让快捷方式把「已打开」报成失败弹框。
+    let recovered = win ? focusAppWindow(profile, opts) : null;
+    if (win && !recovered && profileAlive(opts)) recovered = waitForAppWindow(profile, opts, 16);
+    if (recovered) {
+      return { app: true, browser: exe, focused: true, pid: recovered, spawned: true,
+        warning: String(error?.message ?? error) };
+    }
     openUrl(url);
-    return { app: false, browser: exe, focused: false };
+    return { app: false, browser: exe, focused: false, error: String(error?.message ?? error),
+      log: win ? path.join(TOOL, 'out', 'app-window.log') : undefined };
   } finally {
     release();
   }

@@ -276,10 +276,14 @@
           var a = el('a', 'prow');
           a.href = '/p/' + encodeURIComponent(p.key) + '/';
           a.appendChild(el('b', null, p.name));
-          var c = p.counts || {};
-          a.appendChild(el('span', 'pmeta', '完成 ' + (c.done || 0) + '/' + (c.inScope || 0)
-            + (c.active ? ' · 进行中 ' + c.active : '') + (c.awaiting ? ' · 待验证 ' + c.awaiting : '')
-            + (c.blocked ? ' · 受阻 ' + c.blocked : '') + ' · r' + p.revision));
+          if (p.error) a.appendChild(el('span', 'pmeta state-failed', '状态读取失败 · ' + p.error));
+          else {
+            var c = p.counts || {}, known = function (k) { return Number.isFinite(c[k]) ? c[k] : '—'; };
+            a.appendChild(el('span', 'pmeta', '完成 ' + known('done') + '/' + known('inScope')
+              + ' · 进行中 ' + known('active') + ' · 未开始 ' + known('planned') + ' · 待验证 ' + known('awaiting')
+              + ' · 受阻 ' + known('blocked') + ' · 未知 ' + known('unknown') + ' · 已取消 ' + known('cancelled')
+              + ' · r' + (p.revision == null ? '—' : p.revision)));
+          }
           box.appendChild(a);
         });
       })

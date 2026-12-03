@@ -30,6 +30,19 @@ export const CLOSEOUT_LABELS = { each: '每轮', every5: '每 5 轮', compact: '
 export const AUTO_BUILD_MODES = ['off', 'active', 'all'];
 export const AUTO_BUILD_LABELS = { off: '关', active: '只建活跃', all: '全部' };
 
+// 前台档位（2026-11-25 用户口径「零前台」；2026-12-02 加「前台补账」）：当前对话的 Agent 要不要亲自去补账 / 收尾 / 画像。
+//   off         零前台（默认）：不派给当前对话——接了模型后端由后台 closeout --auto 静默补；没接则欠项留着，不派。
+//   on          老路：没接模型后端时，由当前对话的 Agent 按 hook 提示补自己的账。
+//   bookkeeper  前台补账：这家单独起一段会话当补账专用 worker，用宿主自己的对话额度（不读 llm.json），
+//              帮其它当前活跃的会话补账/收尾/画像。按 Agent 单独设，其他家仍可保持 off。
+export const FOREGROUND_MODES = ['off', 'on', 'bookkeeper'];
+export const FOREGROUND_LABELS = { off: '零前台', on: '自己补账', bookkeeper: '前台补账' };
+
+// 错误守卫（PRD-guards）：auto 时 PostToolUse/Stop 才看命中；off 完全静默。
+// 只做机器级开关——一条守卫是否该提示由签名决定，不按会话各自改。
+export const GUARD_MODES = ['auto', 'off'];
+export const GUARD_LABELS = { auto: '自动', off: '关' };
+
 // 不再给单个宿主写死档位：所有宿主默认落到机器级，用户在看板设置里按 Agent 自己改。
 // （2026-11-14 用户口径：WorkBuddy 也不再固定「压缩时」，需要时自己设。）
 export const HOST_DEFAULTS = Object.freeze({});
@@ -38,14 +51,39 @@ const FILE = 'prefs.json';
 const SESSION_FILE = 'session-prefs.json';
 const SCHEMA = 'convledger-prefs/1';
 const SESSION_SCHEMA = 'convledger-session-prefs/1';
-const DEFAULTS = Object.freeze({ schema: SCHEMA, summaryCadence: 'each', closeoutCadence: 'each', profileCadence: 'auto', autoBuild: 'off', hosts: {}, updatedAt: null });
+const DEFAULTS = Object.freeze({ schema: SCHEMA, summaryCadence: 'each', closeoutCadence: 'each', profileCadence: 'auto', autoBuild: 'off', foreground: 'off', guards: 'auto', hosts: {}, updatedAt: null });
 
 const pickCadence = (v, def) => (SUMMARY_CADENCES.includes(v) ? v : def);
 const pickCloseout = (v, def) => (CLOSEOUT_CADENCES.includes(v) ? v : def);
 const pickProfile = (v, def) => (PROFILE_CADENCES.includes(v) ? v : def);
 const pickAutoBuild = (v, def) => (AUTO_BUILD_MODES.includes(v) ? v : def);
+const pickForeground = (v, def) => (FOREGROUND_MODES.includes(v) ? v : def);
+const pickGuards = (v, def) => (GUARD_MODES.includes(v) ? v : def);
 // 旧文件只有 summaryCadence；若它曾是 compact，就把收尾也迁成 compact，保持旧行为。
 const migrateCloseout = (summary, closeout) => pickCloseout(closeout, summary === 'compact' ? 'compact' : 'each');
+
+// 前台补账工全机唯一（2026-12-02 用户定）：两家同时设 bookkeeper 会互派、抢同一份额度。
+//   · 约束只落在 Agent 级 hosts：机器级 foreground 是所有家的默认值，不指定哪家出额度，不能当补账工
+//     （bookkeeperHosts 本来就不认它）；会话级是单段对话覆盖，同样不产生新的额度主体。
+//   · 抢占式：谁最后被设成 bookkeeper 谁留下，先前那家自动退回 off（不是报错卡住用户）。
+//   · 纯函数：读侧归一化脏文件、写侧强制单选都调它，CLI / UI / 面板拿到同一口径。
+export function enforceSingleBookkeeper(hosts, winner = null) {
+  const all = hosts && typeof hosts === 'object' ? hosts : {};
+  const bks = Object.keys(all).filter((k) => all[k] && all[k].foreground === 'bookkeeper');
+  // 先移除所有 bookkeeper 标记，再把赢家加回来；赢家非法（没这家 / 没设 bookkeeper）时谁都不留。
+  if (!bks.length) return { hosts: { ...all }, demoted: [] };
+  const keep = bks.includes(winner) ? winner : bks[bks.length - 1];
+  const next = { ...all };
+  const demoted = [];
+  for (const k of bks) {
+    if (k === keep) continue;
+    const one = { ...next[k] };
+    one.foreground = 'off';
+    next[k] = one;
+    demoted.push(k);
+  }
+  return { hosts: next, demoted };
+}
 
 /** 机器级 prefs（含 Agent 级覆盖表 hosts）。 */
 export function readPrefs(storeRoot) {
@@ -61,12 +99,16 @@ export function readPrefs(storeRoot) {
         if (v.summaryCadence !== undefined) one.summaryCadence = pickCadence(v.summaryCadence, undefined);
         if (v.closeoutCadence !== undefined) one.closeoutCadence = pickCloseout(v.closeoutCadence, undefined);
         if (v.profileCadence !== undefined) one.profileCadence = pickProfile(v.profileCadence, undefined);
+        if (v.foreground !== undefined) one.foreground = pickForeground(v.foreground, undefined);
         if (one.summaryCadence === undefined) delete one.summaryCadence;
         if (one.closeoutCadence === undefined) delete one.closeoutCadence;
         if (one.profileCadence === undefined) delete one.profileCadence;
+        if (one.foreground === undefined) delete one.foreground;
         if (Object.keys(one).length) hosts[k] = one;
       }
     }
+    // 读侧兜底：历史脏文件若留了两家 bookkeeper，一律归一到一家，派活/面板拿到同一口径。
+    const { hosts: safeHosts } = enforceSingleBookkeeper(hosts);
     const summaryCadence = pickCadence(p?.summaryCadence, DEFAULTS.summaryCadence);
     return {
       schema: SCHEMA,
@@ -74,7 +116,9 @@ export function readPrefs(storeRoot) {
       closeoutCadence: migrateCloseout(summaryCadence, p?.closeoutCadence),
       profileCadence: pickProfile(p?.profileCadence, DEFAULTS.profileCadence),
       autoBuild: pickAutoBuild(p?.autoBuild, DEFAULTS.autoBuild),
-      hosts,
+      foreground: pickForeground(p?.foreground, DEFAULTS.foreground),
+      guards: pickGuards(p?.guards, DEFAULTS.guards),
+      hosts: safeHosts,
       updatedAt: p?.updatedAt ?? null,
     };
   } catch {
@@ -83,8 +127,10 @@ export function readPrefs(storeRoot) {
   }
 }
 
-/** 只改调用方真的给了的键；未给就保留现值。返回新表，调用方负责展示。 */
-export function writePrefs(storeRoot, patch) {
+/** 只改调用方真的给了的键；未给就保留现值。返回新表，调用方负责展示。
+ *  第三个参数 info 可选：若本次把某家新设为前台补账、把先前那家顶掉，往里写 demoted 列表，
+ *  供 CLI / UI 回执提示——不写进 prefs.json 本体。 */
+export function writePrefs(storeRoot, patch, info = null) {
   const cur = readPrefs(storeRoot);
   const next = {
     schema: SCHEMA,
@@ -92,6 +138,8 @@ export function writePrefs(storeRoot, patch) {
     closeoutCadence: cur.closeoutCadence,
     profileCadence: cur.profileCadence,
     autoBuild: cur.autoBuild,
+    foreground: cur.foreground,
+    guards: cur.guards,
     hosts: { ...(cur.hosts ?? {}) },
     updatedAt: null,
   };
@@ -115,7 +163,18 @@ export function writePrefs(storeRoot, patch) {
     if (!AUTO_BUILD_MODES.includes(v)) throw new Error(`autoBuild 要是 ${AUTO_BUILD_MODES.join(' / ')}，收到「${v}」`);
     next.autoBuild = v;
   }
+  if (patch?.foreground !== undefined) {
+    const v = String(patch.foreground);
+    if (!FOREGROUND_MODES.includes(v)) throw new Error(`foreground 要是 ${FOREGROUND_MODES.join(' / ')}，收到「${v}」`);
+    next.foreground = v;
+  }
+  if (patch?.guards !== undefined) {
+    const v = String(patch.guards);
+    if (!GUARD_MODES.includes(v)) throw new Error(`guards 要是 ${GUARD_MODES.join(' / ')}，收到「${v}」`);
+    next.guards = v;
+  }
   // Agent 级：patch.host = { <runner>: {summaryCadence?, profileCadence} }，逐字段覆盖；null 值＝删该级。
+  let bkWinner = null; // 本次 patch 里最后被显式设成 bookkeeper 的 Agent（抢占者）
   if (patch?.host !== undefined || patch?.hosts !== undefined) {
     const incoming = patch.host ?? patch.hosts;
     for (const [runner, v] of Object.entries(incoming || {})) {
@@ -125,12 +184,20 @@ export function writePrefs(storeRoot, patch) {
       if (v.summaryCadence !== undefined) one.summaryCadence = v.summaryCadence === null ? undefined : pickCadence(v.summaryCadence, one.summaryCadence);
       if (v.closeoutCadence !== undefined) one.closeoutCadence = v.closeoutCadence === null ? undefined : pickCloseout(v.closeoutCadence, one.closeoutCadence);
       if (v.profileCadence !== undefined) one.profileCadence = v.profileCadence === null ? undefined : pickProfile(v.profileCadence, one.profileCadence);
+      if (v.foreground !== undefined) one.foreground = v.foreground === null ? undefined : pickForeground(v.foreground, one.foreground);
       if (one.summaryCadence === undefined) delete one.summaryCadence;
       if (one.closeoutCadence === undefined) delete one.closeoutCadence;
       if (one.profileCadence === undefined) delete one.profileCadence;
+      if (one.foreground === undefined) delete one.foreground;
       if (Object.keys(one).length) next.hosts[runner] = one; else delete next.hosts[runner];
+      if (one.foreground === 'bookkeeper') bkWinner = runner;
     }
   }
+  // 写侧强制唯一：winner 是本次显式设的那家；若本次没设（只是改别家档位），由纯函数按末位保留。
+  // 机器级 patch.foreground=bookkeeper 不参与——它不指定额度主体，bookkeeperHosts 本来就不认。
+  const { hosts: onlyOne, demoted } = enforceSingleBookkeeper(next.hosts, bkWinner);
+  next.hosts = onlyOne;
+  if (demoted.length && info && typeof info === 'object') info.demoted = demoted;
   next.updatedAt = new Date().toISOString();
   fs.mkdirSync(storeRoot, { recursive: true });
   const f = path.join(storeRoot, FILE);
@@ -153,9 +220,11 @@ export function readSessionPrefs(storeRoot, sessionId) {
     if (p?.summaryCadence !== undefined) one.summaryCadence = pickCadence(p.summaryCadence, undefined);
     if (p?.closeoutCadence !== undefined) one.closeoutCadence = pickCloseout(p.closeoutCadence, undefined);
     if (p?.profileCadence !== undefined) one.profileCadence = pickProfile(p.profileCadence, undefined);
+    if (p?.foreground !== undefined) one.foreground = pickForeground(p.foreground, undefined);
     if (one.summaryCadence === undefined) delete one.summaryCadence;
     if (one.closeoutCadence === undefined) delete one.closeoutCadence;
     if (one.profileCadence === undefined) delete one.profileCadence;
+    if (one.foreground === undefined) delete one.foreground;
     return Object.keys(one).length ? one : null;
   } catch { return null; }
 }
@@ -167,7 +236,7 @@ export function writeSessionPrefs(storeRoot, sessionId, patch) {
   let cur = {};
   try { cur = JSON.parse(fs.readFileSync(f, 'utf8')) || {}; } catch { cur = {}; }
   const next = { schema: SESSION_SCHEMA, updatedAt: new Date().toISOString() };
-  for (const k of ['summaryCadence', 'closeoutCadence', 'profileCadence']) {
+  for (const k of ['summaryCadence', 'closeoutCadence', 'profileCadence', 'foreground']) {
     if (cur[k] !== undefined) next[k] = cur[k];
   }
   if (patch?.summaryCadence !== undefined) {
@@ -194,6 +263,14 @@ export function writeSessionPrefs(storeRoot, sessionId, patch) {
       next.profileCadence = v;
     }
   }
+  if (patch?.foreground !== undefined) {
+    if (patch.foreground === null) delete next.foreground;
+    else {
+      const v = String(patch.foreground);
+      if (!FOREGROUND_MODES.includes(v)) throw new Error(`foreground 要是 ${FOREGROUND_MODES.join(' / ')}，收到「${v}」`);
+      next.foreground = v;
+    }
+  }
   fs.mkdirSync(dir, { recursive: true });
   const tmp = `${f}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(next, null, 1));
@@ -217,11 +294,14 @@ export function resolvePrefs(storeRoot, { runner = null, sessionId = null } = {}
     closeoutCadence: pickCloseout(pick('closeoutCadence'), DEFAULTS.closeoutCadence),
     profileCadence: pickProfile(pick('profileCadence'), DEFAULTS.profileCadence),
     autoBuild: m.autoBuild,
+    foreground: pickForeground(pick('foreground'), DEFAULTS.foreground),
+    guards: m.guards,
     // 每一层的来源，便于 CLI/页面讲清楚「这个值是哪层定的」。
     sources: {
       summaryCadence: source('summaryCadence'),
       closeoutCadence: source('closeoutCadence'),
       profileCadence: source('profileCadence'),
+      foreground: source('foreground'),
     },
   };
 }

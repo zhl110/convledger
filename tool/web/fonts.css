@@ -1,0 +1,10 @@
+/* HXJ 素材库字体：font-allo-001 Allo Variable（ROND 固定 50 的 Friendly 版）
+   来源 <library>/assets/font/allo/AlloVariableFriendly.woff2
+   许可 SIL OFL 1.1，见 /fonts/OFL-Allo.txt。仅覆盖拉丁/数字，中文由后续字体栈承接。 */
+@font-face {
+  font-family: "Allo UI";
+  src: url("/fonts/allo-ui.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}

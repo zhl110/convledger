@@ -12,22 +12,27 @@ import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build, RULE_AUTHOR } from '../src/build.mjs';
 import { buildTrees, pickStray, pickKeep } from '../src/host-doctor.mjs';
-import { readLlm, writeLlm, clearLlm, maskKey, pickModel, bridgeDataDir, describeNetError, saveKeyEntry, listSavedKeys, useSavedKey, removeSavedKey, ensureActiveSaved } from '../src/llm.mjs';
+import { readLlm, writeLlm, clearLlm, maskKey, pickModel, pickCheapModel, classifyModel, modelPolicy, bridgeDataDir, describeNetError, saveKeyEntry, listSavedKeys, useSavedKey, removeSavedKey, ensureActiveSaved, isOmniRoute, isMagpie, isLoopbackURL, timeoutFor, chatModelIds, modelCatalog, setModel, updateKeyEntry, setModelPolicy, refreshModelCatalog, savedKeyConfig, testLlm, chat, connectionCandidates, probeEndpoints, KNOWN_ENDPOINTS } from '../src/llm.mjs';
 import { indexWindowed, rawRecords, SLICE_BYTES } from '../src/window.mjs';
 import { resolveSegments, checkAnchor, anchorChecker, renderBody, writeStore, searchLedger, syncArchive, effectiveSource, archiveState, loadLedger, freezeSource, verifyFrozen } from '../src/store.mjs';
 import { readView, wlen, TOOLISH, NOSAY, stepsOf } from '../src/view.mjs';
 import { serveMap } from '../src/map.mjs';
-import { libraryOf, findSession, LIVE_MIN } from '../src/library.mjs';
+import { libraryOf, libraryCacheStats, findSession, LIVE_MIN } from '../src/library.mjs';
 import { resolveCurrent, cwdFromHead, normCwd, resolveWriteTarget } from '../src/current.mjs';
 import { associateTools, mergePending, readPending, writePending, isMaintenanceCall, prepareBatch, verifyPrepared, materialUnits } from '../src/sync.mjs';
 import { createState, validateState, validateTask, effectiveStatus, counts, dependencyCycle, applyBatch, projectView, transitionCandidate } from '../src/progress.mjs';
-import { commitBatch, readState, stateFile, writeState } from '../src/state-io.mjs';
-import { ADAPTERS, detectAdapter, sourceRoots } from '../src/project.mjs';
+import { commitBatch, readState, stateFile, writeState, projectBriefLine } from '../src/state-io.mjs';
+import { ADAPTERS, adapterForSource, detectAdapter, listSessions, project, sourceRoots } from '../src/project.mjs';
 import { CARD_TOKEN_CAP, INDEX_FIXED_TOK, INDEX_TOKENS_PER_SEGMENT, ROUTE_SHARE_CAP, CLAIM_SENTENCE_CAP, CLAIM_RESULT_CITABLE_CAP, CLAIM_TOPIC_MAX, CLAIM_TAKEAWAY_MAX, CLAIM_MARK_W, BLOCK_GIST_W, TOPIC_NAME_MAX, MAX_TOPICS_PER_SEGMENT, MIN_SEGMENTS_PER_TOPIC, NOTE_TITLE_MAX, NOTE_BODY_MAX, REQUEST_TEXT_MAX, SUMMARY_SHORT_W, SUMMARY_TITLE_MAX, SUMMARY_NEED_MAX, SUMMARY_LESSON_MAX, MEMORY_DIGEST_TOKENS, MEMORY_DIGEST_FIXED, MEMORY_DIGEST_PER_SESSION, MEMORY_READ_FIXED, MEMORY_READ_PER_ENTRY } from '../src/cost.mjs';
 import { validateSummary, validateTaskTitle, readSummaries, writeSummaries, blockHash } from '../src/summaries.mjs';
 import { lessonsOf } from '../src/lessons.mjs';
 import { profileDue, markProfilePrompt } from '../src/profile-auto.mjs';
-import { runAuto } from '../src/closeout-auto.mjs';
+import { bookkeeperTargets, bookkeeperFingerprint, bookkeeperBrief, BOOKKEEPER_MAX_TARGETS } from '../src/bookkeeper.mjs';
+import { bookkeeperDispatch, bookkeeperHosts, bookkeeperFollowup, enqueueBookkeeperTask, takeBookkeeperTask, markBookkeeperRunning, finishBookkeeperRound, queueFile, readBookkeeperState, writeBookkeeperState as setBkState, readBookkeeperWorker, writeBookkeeperWorker, clearBookkeeperWorker } from '../src/bookkeeper-dispatch.mjs';
+import { FEATURES, buildFeatures } from '../src/features.mjs';
+import { guardsFile, putGuards, readGuards, readUserGuards, readAllGuards, matchGuards, promoteGuard, makePermanent, feedbackGuard, guardPrompt, recordHit, retireAnyGuard, readGuardSummary, userGuardsFile } from '../src/guards.mjs';
+import { detectToolError, recordMistake, readMistakes, readAllMistakes, readSummary, readSummaryResult, setMistakeStatus, feedbackMistake, rootFixMistake, mistakesFile, summaryFile as mistakesSummaryFile, scanTranscriptErrors, scanTranscriptUserCorrections } from '../src/mistakes.mjs';
+import { runAuto, isSyncCommitted, batchCommitted } from '../src/closeout-auto.mjs';
 import { noticeFor, sourceStamp, readDeploy, writeDeploy, deployFile, upgradeLines, recordedHubPid } from '../src/upgrade.mjs';
 import { installGitHook, removeGitHook, hookState, hookFile } from '../hooks/git-post-merge.mjs';
 import { sentencesOf, materials, validateClaim, factTokens, MOVES } from '../src/claims.mjs';
@@ -42,14 +47,19 @@ import { renderCard } from '../src/cards.mjs';
 import { projectsOf, projectKey } from '../src/projects.mjs';
 import { projectLive } from '../src/project-live.mjs';
 import { exportPaths, exportRoot, legacyExportPaths, migrateLegacyExports, writeProjectExports, globalIndexFile, checkExports } from '../src/export.mjs';
-import { validateMemoryEntry, putProjectMemories, readProjectMemories, projectMemoryDir, memoryContext, applyFreshness, memoryRead, digestMaterials, validateUserEntry, putUserMemories, readUserMemories, userMemoryDir, promoteEntry, unpromoteEntry, userContext, digestUserMaterials, publishCandidates, forgetUserEntry } from '../src/memories.mjs';
-import { renderSkill } from '../skill/install.mjs';
+import { validateMemoryEntry, putProjectMemories, readProjectMemories, projectMemoryDir, memoryContext, applyFreshness, memoryRead, digestMaterials, validateUserEntry, putUserMemories, readUserMemories, userMemoryDir, promoteEntry, unpromoteEntry, userContext, digestUserMaterials, publishCandidates, pickOutbox, forgetUserEntry } from '../src/memories.mjs';
+import { renderSkill, skillTargets } from '../skill/install.mjs';
 import { hostRows, shortcutPs, removePs, buildRecent, isPortFree, findOpenPort } from '../src/setup.mjs';
+import { findExe } from '../src/discover.mjs';
 import { outstandingFor } from '../src/outstanding.mjs';
-import { matchHostProcesses } from '../src/status.mjs';
+import { matchHostProcesses, liveAgentSnapshot, bookkeeperView } from '../src/status.mjs';
 import { connectionState, isOff } from '../src/connection.mjs';
-import { readPrefs, resolvePrefs, HOST_DEFAULTS, AUTO_BUILD_MODES } from '../src/prefs.mjs';
+import { readPrefs, writePrefs, writeSessionPrefs, resolvePrefs, enforceSingleBookkeeper, HOST_DEFAULTS, AUTO_BUILD_MODES, FOREGROUND_MODES, FOREGROUND_LABELS } from '../src/prefs.mjs';
 import { pickSummaryBatch } from '../src/summary-batch.mjs';
+import { resolveProject, buildProjectPointer, buildProjectContext, validateProjectContext, estimateContextTokens, estimateConservativeContextTokens, POINTER_TOKEN_BUDGET, FULL_TOKEN_BUDGET, COVERAGE_STATES, writeProjectContextCache, readProjectContextCache, readProjectSource, projectContextCacheFile } from '../src/project-context.mjs';
+import { projectPageHtml } from '../src/project-page.mjs';
+import { projectExperience, projectProfile } from '../src/insights.mjs';
+import { FRESHNESS_STATES, freshness, cacheIdentity, contentSignature } from '../src/freshness.mjs';
 import { collabBrief, MEMORIES_SCHEMA } from '../src/memories.mjs';
 import { memoryDue } from '../src/profile-auto.mjs';
 import { CHANNELS, STATUS, DEFAULT_CAPS, BAD_TOOLS, dispatchFor, loadCaps, capsWarnings, capBlockReason, capsTable } from '../src/host-caps.mjs';
@@ -58,6 +68,7 @@ import { hostTitleFor } from '../src/host-titles.mjs';
 import { addInternal, readInternal, setWorker, getWorker } from '../src/internal.mjs';
 import { syncCodexProjections } from '../src/codex.mjs';
 import { usageReport } from '../src/usage.mjs';
+import { recordLlmCall, readLlmStatus, readLlmOutage, liveStatus, closeoutLocks, lastCloseout } from '../src/llm-status.mjs';
 
 // 测试环境不派生常驻 hub：曾有一个 setup 首跑用例在真端口 8765 起 hub、指向测试库，泄漏后 App 看板
 // 显示空数据。设这个环境变量后 ensureHub 只报「跳过」、不 spawn，结构性杜绝再次发生。
@@ -71,20 +82,10 @@ process.env.CONVLEDGER_CODEX_OUT = `${os.tmpdir()}/convledger-codexout-${process
 export const CALIBRATION = (() => {
   const env = process.env.CONVLEDGER_SELFTEST_SESSION;
   if (env && fs.existsSync(env)) return env.replace(/\\/g, '/');
-  const win = '~/.qoder/projects/D--convledger/demo0001-838b-4697-95fc-9756c7ce93eb.jsonl';
-  if (fs.existsSync(win)) return win;
-  const root = path.join(os.homedir(), '.qoder', 'projects');
-  try {
-    const found = [];
-    for (const d of fs.readdirSync(root)) {
-      const dir = path.join(root, d);
-      if (!fs.statSync(dir).isDirectory()) continue;
-      for (const f of fs.readdirSync(dir)) if (f.endsWith('.jsonl')) found.push(path.join(dir, f));
-    }
-    found.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-    if (found.length) return found[0].replace(/\\/g, '/');
-  } catch { /* 没装 Qoder 就落到下面那条断言 */ }
-  return win;
+  // 公开仓不随仓库带任何真人会话；自测必须显式给一个样本：
+  //   CONVLEDGER_SELFTEST_SESSION=<你的会话.jsonl> node --test test/selftest.mjs
+  // 不再从 ~/.qoder/projects 自动挑一段——那会让断言结果随本机装了什么而漂。
+  return '';
 })();
 const FILE = process.argv[2] ? process.argv[2].replace(/\\/g, '/') : CALIBRATION;
 const isCalibration = FILE === CALIBRATION;
@@ -108,6 +109,19 @@ const fixture = (name) => {
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 };
+
+/** wscript 真编译一次 VBS：把启动行换成立即退出，测试不留启动副作用。 */
+function cscriptCompiles(src) {
+  if (process.platform !== 'win32') return true;   // 非 Windows 没有 wscript，跳过编译证据
+  const tmp = path.join(os.tmpdir(), `convledger-vbs-${process.pid}-${Date.now()}.vbs`);
+  try {
+    const body = src.replace(/^rc = sh\.Run\(.*$/m, 'rc = 0\nWScript.Quit 0');
+    if (body === src) return false;                 // 替换没命中就等于会真的拉起 App，不给过
+    fs.writeFileSync(tmp, body, 'ascii');
+    return spawnSync('cscript', ['//nologo', tmp], { encoding: 'utf8', timeout: 20000 }).status === 0;
+  } catch { return false; }
+  finally { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+}
 
 /** 合成一段够长的会话当夹具：**不绑本机任何真实对话**。
  *  以前「块综述层/阶段层/章层」直接拿默认机器上的那段会话做样本，断言写死了它的特征
@@ -135,6 +149,58 @@ function synthStore({ asks = 80, cwd = 'D:/synth-proj', sid = 'synth00000000001'
   fs.writeFileSync(file, synthLines(sid, asks, cwd), 'utf8');
   const b = build(file, { storeRoot: base });
   return { built: b, ledger: b.ledger, segments: b.ledger.segments, file, base, sid };
+}
+
+/** 合成一份带「第 17 轮六路扇出 + 一次压缩边界」的 Qoder 形状夹具。
+ *  以前这三条测试钉的是本机某段历史会话的手工核对表；那段会话会继续长、
+ *  在别的机器上也不存在，只能常年跳过。这里把要验的**结构**自己造出来：
+ *  轮次、扇出、边界行号与 runner 上报的数字都由本夹具给定，不再看活会话的内容。 */
+function calibrationFixture() {
+  const base = fixture('calibration');
+  const sid = 'calfixture00000001';
+  const file = `${base}/${sid}.jsonl`;
+  const cwd = 'D:/calib-proj';
+  const rows = [];
+  const push = (o) => rows.push(JSON.stringify({
+    uuid: `cal-${rows.length + 1}`,
+    timestamp: new Date(Date.parse('2026-11-01T00:00:00Z') + rows.length * 60000).toISOString(),
+    cwd, sessionId: sid, ...o,
+  }));
+  push({ type: 'workspace-directories', directories: [cwd] });
+  push({ type: 'runtime-config', model: 'calibration-model' });
+  for (let turn = 1; turn <= 20; turn++) {
+    if (turn === 5) {
+      push({ type: 'system', subtype: 'compact_boundary', compactMetadata: {
+        trigger: 'auto', preTokens: 12000, postTokens: 3000, messagesSummarized: 239, durationMs: 4321,
+      } });
+    }
+    const text = `第 ${turn} 轮：请检查夹具里的第 ${turn} 个模块并把结论写清楚`;
+    push({ type: 'user', origin: { kind: 'human' }, humanInput: { text }, message: { role: 'user', content: [{ type: 'text', text }] } });
+    const content = [{ type: 'text', text: `第 ${turn} 轮做完：夹具里的检查已经有结论。` }];
+    if (turn === 17) {
+      for (let k = 0; k < 6; k++) {
+        content.push({ type: 'tool_use', id: `agent-${k}`, name: 'Agent',
+          input: { description: `研究子任务 ${k + 1}`, prompt: `研究夹具的第 ${k + 1} 个问题并汇报`.repeat(30) } });
+      }
+    } else {
+      content.push({ type: 'tool_use', id: `bash-${turn}`, name: 'Bash',
+        input: { command: `echo turn-${turn} ${'y'.repeat(1200)}` } });
+    }
+    push({ type: 'assistant', model: 'calibration-model', message: { role: 'assistant', content } });
+  }
+  fs.writeFileSync(file, rows.join('\n') + '\n');
+  const b = build(file, { storeRoot: base });
+  return { built: b, ledger: b.ledger, facts: b.facts, segments: b.ledger.segments, file, base, sid };
+}
+
+/** 在 ground 里逐字不存在的一个文件名：测试自己的夹具若恰好跨过一次本会话，
+ *  「编造的文件名」就可能真的出现过（本文件本身就在会话正文里），闸门反而验不出来。 */
+function absentFixtureFile(ground) {
+  for (let k = 0; k < 64; k++) {
+    const f = `no_such_file_${k}_xyz.mjs`;
+    if (!ground.includes(f)) return f;
+  }
+  throw new Error('64 个候选文件名都出现在 ground 里——换一个命名前缀');
 }
 
 /** 只读源文件头若干字节、取完整行（丢掉可能被截断的末行）：夹具源不必把整份 272MB 拉进来。 */
@@ -270,7 +336,7 @@ test('a verified claim is one copied out of the segment, and the three ways of f
   assert.ok(validateClaim(claim, { ...m, prev: { takeaway: x.text } }).revision, 'restating the previous claim must be marked revision, not counted as new');
   for (const [label, bad, re] of [
     ['unresolvable evidence', { ...claim, evidence: [m.sentences.length + 400] }, /解不到本段句子/],
-    ['invented file', { ...claim, takeaway: `见 no_such_file_xyz.mjs 里的 42.71%` }, /编造嫌疑/],
+    ['invented file', { ...claim, takeaway: `见 ${absentFixtureFile(m.ground)} 里的 42.71%` }, /编造嫌疑/],
     ['handle off the claim', { ...claim, topic: '一个 takeaway 里没有的把手' }, /没有逐字出现/],
     ['no citation at all', { ...claim, evidence: [] }, /没有引用就不算有据/],
     ['move off the enum', { ...claim, move: 'conclusion' }, /move 不是六类之一/],
@@ -381,6 +447,67 @@ test('会话库看得出哪段整理过：色标判据与 outstanding 同一条�
   fs.rmSync(base, { recursive: true, force: true });
 });
 
+test('会话库整理度走轻量视图，且列表不触发全局记忆扫描', () => {
+  const base = fixture('lib-light');
+  const root = `${base}/store`;
+  fs.mkdirSync(root, { recursive: true });
+  const dir = writeStore(root, built);
+  const full = readView(dir);
+  const light = readView(dir, { organizeOnly: true });
+  const pick = (v) => ({
+    steps: v.steps.map((s) => ({ i: s.i, step: s.step, dominant: s.dominant, span: s.span, say: s.say, sum: s.sum?.short ?? null })),
+    tail: v.tail, mainSteps: v.mainSteps,
+    summaries: v.meta.summaries, phases: v.meta.phases, chapters: v.meta.chapters,
+    verified: v.meta.verified,
+  });
+  assert.deepEqual(pick(light), pick(full), '轻量视图只少读展示字段，整理度判据不能漂');
+  const off = outstandingFor({ storeRoot: root, sessionId: ledger.sessionId, cwd: null, memory: false });
+  assert.equal(off.memoryDue, null, '列表路径明确不查全局记忆');
+  assert.equal(off.blocks, full.steps.length, '轻量欠项的块数仍与全量视图一致');
+  const libSrc = fs.readFileSync(new URL('../src/library.mjs', import.meta.url), 'utf8');
+  const outSrc = fs.readFileSync(new URL('../src/outstanding.mjs', import.meta.url), 'utf8');
+  assert.match(libSrc, /memory:\s*false/, '会话库必须显式关闭全局记忆扫描');
+  assert.match(outSrc, /organizeOnly:\s*true/, '欠项统计只读整理度所需结构');
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('会话库静态整理度跨进程复用，只重算签名变化的一本', () => {
+  const base = fixture('lib-cache');
+  const root = `${base}/store`;
+  fs.mkdirSync(root, { recursive: true });
+  const one = writeStore(root, built);
+  const secondBuilt = structuredClone(built);
+  secondBuilt.sessionId = 'bbbbbbbb-0000-0000-0000-000000000002';
+  secondBuilt.ledger.sessionId = secondBuilt.sessionId;
+  const two = writeStore(root, secondBuilt);
+  const first = libraryOf(root);
+  assert.equal(first.counts.built, 2);
+  const before = libraryCacheStats(root);
+  assert.equal(before.misses, 2, '第一次每本都算一次');
+  libraryOf(root);
+  const warm = libraryCacheStats(root);
+  assert.equal(warm.misses, before.misses, '热命中不重算');
+  assert.equal(warm.memoryHits - before.memoryHits, 2, '第二本起都命中内存');
+
+  const sumsFile = `${one}/summaries.json`;
+  const v = readView(one);
+  fs.writeFileSync(sumsFile, JSON.stringify({ blocks: { 1: { hash: blockHash(v.steps[0], v.nodes), short: '缓存变化', title: '缓存变化' } } }));
+  const changed = libraryOf(root);
+  const after = libraryCacheStats(root);
+  assert.equal(after.misses - warm.misses, 1, '只改一本就只重算一本');
+  assert.equal(after.memoryHits - warm.memoryHits, 1, '另一本继续命中内存');
+  assert.equal(changed.groups.flatMap((g) => g.sessions).find((s) => s.id === ledger.sessionId).organize.sums, 1);
+
+  const mod = pathToFileURL(new URL('../src/library.mjs', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')).href;
+  const code = `import { libraryOf, libraryCacheStats } from ${JSON.stringify(mod)}; const lib = libraryOf(${JSON.stringify(root)}); console.log(JSON.stringify({ stats: libraryCacheStats(${JSON.stringify(root)}), built: lib.counts.built }));`;
+  const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' }));
+  assert.equal(out.built, 2);
+  assert.equal(out.stats.misses, 0, '新进程不允许重算未变化账本');
+  assert.equal(out.stats.diskHits, 2, '新进程从持久化缓存复用两本账');
+  assert.ok(fs.existsSync(`${two}/ledger.json`));
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
 test('a bad argument costs one line and a non-zero exit, not a stack trace', () => {
   const cli = new URL('../bin/convledger.mjs', import.meta.url).pathname.replace(/^\/(\w:)/, '$1').replace(/\\/g, '/');
   const run = (args) => {
@@ -454,6 +581,8 @@ test('the map surface publishes structure, not bodies, and only to this machine'
       if (Array.isArray(val)) for (const s of val) assert.ok(String(s).length <= 210, `${n.id}.${k} holds a ${String(s).length}-char string`);
     }
   }
+  const mapSrc = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(mapSrc, /idleTimer/, 'hub 不再按空闲时间自杀，生命周期交给托盘退出或 map --stop');
   const h = await serveMap({ root, port: 8791, rebuildSec: 0 });
   const S = `/s/${ledger.sessionId}`;
   const call = (method, path, { body, headers = {}, host } = {}) => new Promise((res, rej) => {
@@ -487,7 +616,13 @@ test('the map surface publishes structure, not bodies, and only to this machine'
       assert.notEqual((await get(p)).status, 404, `hub.html refers to ${p} but the server does not serve it`);
     }
     assert.ok(!/innerHTML/.test((await get('/hub.js')).body), 'hub 也不用 innerHTML');
-    const alias = await get('/atlas');
+    // 最新会话同样由后台快照算；机器忙时首包可能还没算出来，等它到（≤3s），断言不放宽。
+    let alias = null;
+    for (let i = 0; i < 20; i++) {
+      alias = await get('/atlas');
+      if (alias.headers?.location && alias.headers.location !== '/') break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
     assert.equal(alias.status, 302, '/atlas 旧别名要跳到最近写入的会话画布');
     assert.equal(alias.headers.location, `${S}/`);
     const page = await get(`${S}/`);
@@ -523,6 +658,7 @@ test('the map surface publishes structure, not bodies, and only to this machine'
     assert.match(appLauncher, /bin\\convledger\.mjs/, '应用入口要指向真实 CLI');
     assert.match(appLauncher, / app /, '应用入口要走 convledger app');
     assert.match(appLauncher, /CurrentDirectory = root/, '应用入口也要把 cwd 放在仓库根');
+    assert.match(appLauncher, /ReadUtf8\(logFile\)/, '失败弹框要按 UTF-8 读日志，中文原因不能显示成乱码');
     const man = await get('/manifest.webmanifest');
     assert.equal(man.status, 200, 'PWA manifest 要由 hub 提供');
     assert.equal(JSON.parse(man.body).display, 'standalone', 'manifest 要声明独立窗口');
@@ -534,8 +670,18 @@ test('the map surface publishes structure, not bodies, and only to this machine'
     }
     const icon512 = fs.readFileSync(new URL('../web/icons/icon-512-v2.png', import.meta.url));
     assert.equal(icon512[25], 6, '页面图标要带透明通道：白底已经抠掉');
-    const deskIco = fs.readFileSync(new URL('../web/convledger.ico', import.meta.url));
+    const deskIco = fs.readFileSync(new URL('../web/convledger-v3.ico', import.meta.url));
     assert.ok(deskIco.length > 20000, '桌面图标要是多尺寸 ICO，不是单张缩略图');
+    assert.ok(deskIco.readUInt16LE(4) >= 7, 'ICO 要含 16/24/32/48/64/128/256 等多尺寸，高分屏才不会缩糊');
+    const icoSizes = [];
+    for (let i = 0; i < deskIco.readUInt16LE(4); i++) icoSizes.push(deskIco[6 + i * 16] || 256);
+    for (const s of [16, 24, 32, 48, 256]) assert.ok(icoSizes.includes(s), `ICO 缺 ${s}px 帧，任务栏会拿大图缩`);
+    const fav = await get('/favicon.svg');
+    assert.equal(fav.status, 200, '任务栏 favicon 要由 hub 直接提供');
+    assert.match(fav.body, /账本锚点/, 'favicon 是账本锚点矢量');
+    assert.doesNotMatch(fav.body, /currentColor/, 'favicon 不靠 currentColor 继承');
+    const appHtmlIcons = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+    assert.match(appHtmlIcons, /image\/svg\+xml[^>]*favicon\.svg/, '应用窗优先挂 SVG favicon，任务栏任意 DPI 都清晰');
     assert.match((await get('/')).body, /rel="manifest"/, '会话库要挂 manifest，浏览器才能「安装为应用」');
     assert.match(fs.readFileSync(new URL('../web/atlas.html', import.meta.url), 'utf8'), /rel="manifest"/, '画布也要挂 manifest');
     const arch = await get('/architecture');
@@ -563,7 +709,8 @@ test('the map surface publishes structure, not bodies, and only to this machine'
     assert.match(appPage.body, /本机看板/, '应用看板要有自己的标题');
     assert.match(appPage.body, /本机 agent/, '应用看板要讲 agent');
     assert.match(appPage.body, /data-view="sessions"/, '应用看板的会话要留在 App 壳里');
-    assert.match(appPage.body, /data-view="arch"/, '应用看板的架构要留在 App 壳里');
+    assert.match(appPage.body, /data-view="guide"/, '应用看板的使用说明要留在 App 壳里');
+    assert.ok(!/data-view="arch"/.test(appPage.body), '桌面看板不再挂架构入口');
     assert.match(appPage.body, /id="view-canvas"/, '画布也要留在 App 壳里');
     assert.match(appPage.body, /data-view="canvas"/, '地图是左栏独立入口，回会话靠左栏而不是画布内按钮');
     assert.match(appPage.body, /data-view="work"/, '工作台是左栏独立入口');
@@ -581,11 +728,22 @@ test('the map surface publishes structure, not bodies, and only to this machine'
     assert.match(appJs, /rows\.slice\(0, 4\)/, '每个 agent 默认只展开 4 个会话');
     assert.match(appJs, /data-more/, '每个 agent 要有展开/收起入口');
     assert.match(appJs, /\/\?embed=1/, '画布与工作台内嵌时要带 embed，去掉第二层 chrome');
+    assert.match(mapSrc, /if \(url === '\/agents\.json'\)/, '本机 Agent 要有独立的实时探测通道');
+    assert.match(appJs, /fetch\('\/agents\.json'/, '看板每轮要现查本机 Agent，不能只吃 status 快照');
+    assert.match(appJs, /function applyLiveAgents/, '实时 Agent 要覆盖旧快照的列表与连接态');
+    assert.match(appJs, /function repaintAgents/, 'Agent 必须每轮独立重画，不被账本 sameAt 短路吞掉');
+    assert.match(appJs, /repaintAgents\(out\[0\]\)/, '冷启动与常规轮询都要重画实时 Agent');
+    assert.match(appJs, /hosts: \[\], discovered: null/, '快照恢复不许画旧 Agent 列表——卸载后不能靠快照复活');
+    assert.doesNotMatch(appJs, /Object\.assign\(\{\}, prev \|\| \{\}, l\)/, '实时 hosts 不许与旧快照逐字段合并，否则残留字段会带回来');
     assert.match(appJs, /function loadProjects/, '工作台的项目清单要从 /projects.json 现读');
     assert.match(appJs, /function loadUsage/, '用量视图要懒加载，不拖慢首屏');
     assert.match(appJs, /\/usage\.json/, '用量数据要走 /usage.json');
     assert.match(appJs, /无用量/, '宿主没上报 token 时要写状态，不能写 0');
-    assert.match(appPage.body, /data-src="\/architecture\?embed=1"/, '架构视图用内嵌方式留在 App 壳里');
+    assert.match(appPage.body, /id="view-guide"/, '使用说明视图要留在 App 壳里');
+    assert.match(appPage.body, /ConvLedger 使用说明书/, '说明页要有完整使用说明');
+    assert.match(appPage.body, /当前版本[\s\S]{0,80}v\d+\.\d+\.\d+/, '说明页要标当前版本');
+    assert.match(appPage.body, /id="g-about"[\s\S]*?制作人：再来一杯海星酒/, '说明页底部要标制作人');
+    assert.ok(!appPage.body.includes('{{VERSION}}'), '版本占位符必须由 hub 现场替换');
     assert.match((await get('/architecture?embed=1')).body, /classList\.add\('embed'\)/, '架构页要能隐藏自己的页头，避免双栏');
     for (const m of appPage.body.matchAll(/(?:href|src)="(\/[^"]*)"/g)) {
       const p = m[1].split('?')[0];
@@ -599,6 +757,17 @@ test('the map surface publishes structure, not bodies, and only to this machine'
     assert.ok(Array.isArray(st.hosts) && st.hosts.length >= 5, '状态要列出五家 agent');
     assert.ok(st.totals && Number.isInteger(st.totals.sessions), '状态要带账本总量');
     assert.equal(typeof st.refreshing, 'boolean', 'status.json 要带 refreshing，App 壳才知道要不要转圈');
+    const sessionsOne = await get('/sessions.json');
+    assert.equal(sessionsOne.status, 200);
+    assert.ok(sessionsOne.headers.etag, '会话清单要带 ETag，未变化时才能条件请求');
+    assert.equal(sessionsOne.headers['cache-control'], 'no-cache', '会话清单允许缓存但每次必须回源校验');
+    const sessionsTwo = await call('GET', '/sessions.json', { headers: { 'x-hub-key': h.token, 'if-none-match': sessionsOne.headers.etag } });
+    assert.equal(sessionsTwo.status, 304, '内容未变不能重复传输整份 2.5MB 清单');
+    assert.equal(sessionsTwo.body, '', '304 响应不带 body');
+    assert.match(mapSrc, /x-convledger-refreshing/, '刷新状态走独立响应头，不能跟着 2.5MB 正文反复传输');
+    assert.doesNotMatch(mapSrc, /update\(String\(!!refreshing\)\)/, 'ETag 不应包含刷新状态，否则每轮校准都会重传整份清单');
+    assert.match((await get('/app.js')).body, /x-convledger-refreshing/, '前端 304 时要读响应头更新转圈状态');
+    assert.match((await get('/app.js')).body, /fetch\('\/sessions\.json'[^\n]*cache: 'default'/, '前端要使用浏览器条件缓存而不是 no-store');
     assert.equal((await post('/status/action', { client: 'qoder', action: 'hooks' }, { origin: 'http://evil.example' })).status, 403, '外站来源不许装 hooks');
     assert.equal((await post('/status/action', { client: 'nope', action: 'hooks' }, { origin: 'http://127.0.0.1:8791' })).status, 400, '未知 agent 要拒绝');
     assert.match((await get('/')).body, /href="\/app"/, '应用看板入口在会话库顶栏');
@@ -679,7 +848,7 @@ test('后台刷新：请求路径不内联 build，视图先回缓存、重算�
   // 静态契约：data.json/status.json/sessions.json 都走 refresh 管理器；旧的同步重建已删。
   const mapSrc = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
   assert.match(mapSrc, /createRefresh\(\)/, 'hub 要持有一份刷新管理器');
-  assert.match(mapSrc, /refresh\.getView\(root, st, rebuildSec\)/, 'data.json 要走缓存视图，不内联重建');
+  assert.match(mapSrc, /refresh\.getView\(root, st, rebuildSec,/, 'data.json 要走缓存视图，不内联重建');
   assert.match(mapSrc, /refresh\.getStatus\(root/, 'status.json 要走后台快照');
   assert.match(mapSrc, /searchParams\.get\('force'\)/, '手动刷新要能绕过快照缓存');
   assert.match(mapSrc, /refresh\.getSessions\(root/, 'sessions.json 要走后台快照');
@@ -690,11 +859,16 @@ test('后台刷新：请求路径不内联 build，视图先回缓存、重算�
   const workerSrc = fs.readFileSync(workerFile, 'utf8');
   assert.match(workerSrc, /parentPort\.on\('message'/, 'worker 要收主线程派来的任务');
   assert.match(workerSrc, /import \{ indexWindowed \}/, '建账（全量或按片）要在 worker 里跑，不在主线程');
+  assert.match(workerSrc, /library:\s*sessions/, 'status job 必须复用同一份会话库，不能重复全量计算');
   assert.doesNotMatch(mapSrc, /import \{[^}]*\b(projectsOf|projectLive|projectExperience|projectProfile|memoryDue|statusSnapshot|libraryOf|usageReport)\b/,
     '主线程不许再 import 全库重活（2026-11-13 卡死根因）');
   const refreshSrc = fs.readFileSync(new URL('../src/refresh.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(refreshSrc, /import \{[^}]*\b(statusSnapshot|libraryOf|usageReport)\b/,
     '刷新管理器不许留「worker 起不来就内联算一遍」的兜底');
+  assert.match(refreshSrc, /detectRunningHostsAsync/, '首屏进程探测必须异步，不能阻塞磁盘快照返回');
+  assert.doesNotMatch(refreshSrc, /detectRunningHosts\(/, '刷新管理器不许再同步扫进程');
+  const statusSrc = fs.readFileSync(new URL('../src/status.mjs', import.meta.url), 'utf8');
+  assert.match(statusSrc, /export function detectRunningHostsAsync/, '宿主进程探测要有异步入口');
 
   // 行为契约：冷开即画、缓存命中零重算、人写层内联补、模型层变化先回旧的再后台换。
   const { createRefresh } = await import('../src/refresh.mjs');
@@ -730,6 +904,31 @@ test('后台刷新：请求路径不内联 build，视图先回缓存、重算�
   } finally { mgr.stop(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('App 冷开先回磁盘快照，真实校准仍在后台（PRD-refresh §六）', async () => {
+  const { createRefresh, appRevision } = await import('../src/refresh.mjs');
+  const revisionBase = { groups: [{ sessions: [{ id: 's', idleMin: 1, lastWriteAt: '2026-11-28T00:00:00.000Z' }] }] };
+  assert.equal(appRevision({ at: 'a' }, revisionBase), appRevision({ at: 'b' }, { groups: [{ sessions: [{ id: 's', idleMin: 2, lastWriteAt: '2026-11-28T00:00:00.000Z' }] }] }), '相对分钟数变化不该让整份会话清单失效');
+  assert.notEqual(appRevision({}, revisionBase), appRevision({}, { groups: [{ sessions: [{ id: 's', idleMin: 1, lastWriteAt: '2026-11-28T00:01:00.000Z' }] }] }), '源写入时间变化必须让会话清单失效');
+  const root = fixture('refresh-disk');
+  writeStore(root, built);
+  const first = createRefresh();
+  try {
+    let a = await first.getSessions(root);
+    for (let i = 0; i < 300 && a.refreshing; i++) { await new Promise((r) => setTimeout(r, 20)); a = await first.getSessions(root); }
+    assert.equal(a.payload.counts.sessions, 1, '首轮后台快照要落盘');
+    assert.ok(fs.existsSync(`${root}/../state/app-snapshot.json`), '真实 App 快照要持久化');
+  } finally { first.stop(); }
+  const second = createRefresh();
+  try {
+    const b = await second.getSessions(root);
+    assert.equal(b.payload.counts.sessions, 1, '新进程第一次请求就要拿到上一份真实快照');
+    assert.equal(b.refreshing, true, '磁盘快照必须标正在校准，不能冒充最新');
+    let c = b;
+    for (let i = 0; i < 300 && c.refreshing; i++) { await new Promise((r) => setTimeout(r, 20)); c = await second.getSessions(root); }
+    assert.equal(c.refreshing, false, '后台校准要能结束');
+  } finally { second.stop(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('懒建账契约：廉价画像不调 libraryOf、打开即建占位、未建账标灰、画布认 building（PRD-load）', async () => {
   // 静态：画像扫描廉价化（criterion 5）——只读已建账 ledger 头＋stat，不跑 outstandingFor、不扫宿主目录。
   const profSrc = fs.readFileSync(new URL('../src/profile-auto.mjs', import.meta.url), 'utf8');
@@ -748,6 +947,8 @@ test('懒建账契约：廉价画像不调 libraryOf、打开即建占位、未�
   assert.ok(iClose < iProf && iSum < iProf, '当前会话先收尾/补账、后画像（顺序契约）');
   assert.match(hookSrc, /function currentIsLive/, 'Stop 补账要有活跃集门控');
   assert.match(hookSrc, /idle-session/, 'idle 当前会话跳过补账催办');
+  assert.match(hookSrc, /closeout-error-deferred/, '后台补账正在跑时，旧失败结果要延后到本轮写完再报');
+  assert.match(hookSrc, /const running = closeoutLocks\(STORE\)\.some\(\(x\) => x\.session === String\(sid\)\.slice\(0, 8\)\)/, '用同一会话的补账锁判断是否在跑');
 
   // 静态：未建账廉价条目＋默认 store 守卫（criterion 3）。
   const libSrc = fs.readFileSync(new URL('../src/library.mjs', import.meta.url), 'utf8');
@@ -781,7 +982,7 @@ test('懒建账契约：廉价画像不调 libraryOf、打开即建占位、未�
     for (let i = 0; i < 250 && v.payload.meta.building; i++) { await new Promise((r) => setTimeout(r, 20)); v = mgr.getView(root, st, 0); }
     assert.ok(fs.existsSync(`${dir}/ledger.json`), 'worker 要把账建出来落盘');
     assert.ok(!v.payload.meta.building, '建完不再标 building');
-    assert.ok(v.payload.nodes.length > 0, '建完出真视图');
+    assert.ok(v.payload.nodes.length > 0, JSON.stringify({ freshness: v.freshness, error: st.lastError, meta: v.payload.meta }));
   } finally { mgr.stop(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -936,7 +1137,8 @@ test('hub：一个端口服务所有会话，/health 只报 hub，同端口不�
     pst.tasks.push({
       id: 'PT001', revision: 1, milestoneId: 'PM001', dependsOn: [], scopeBasis: { kind: 'user-request', ref: 'R' },
       short: '夹具任务', title: '夹具任务', goal: '', status: 'active', result: null, remaining: '欠一项',
-      blocker: null, nextAction: null, acceptance: [], evidence: [], actor: 'test', sourceSessions: ['s'],
+      blocker: null, nextAction: null, acceptance: [{ id: 'A1', condition: '页面可读', required: true, kind: 'artifact', result: 'fail', evidence: [{ session: ledger.sessionId, line: 1, note: '源行' }] }],
+      evidence: [], actor: null, sourceSessions: [ledger.sessionId],
       occurredAt: null, recordedAt: '2026-10-29T00:00:00.000Z',
     });
     writeState(root, pkey, pst);
@@ -947,6 +1149,15 @@ test('hub：一个端口服务所有会话，/health 只报 hub，同端口不�
     const ppage = await get(8792, `/p/${pkey}/`);
     assert.equal(ppage.status, 200);
     assert.match(ppage.body, /夹具任务/, '项目页要带出任务');
+    const pageScripts = [...ppage.body.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)];
+    assert.ok(pageScripts.length >= 3, '项目页要有数据与运行脚本');
+    assert.doesNotThrow(() => new Function(pageScripts.at(-1)[1]), '生成后的内联脚本必须可被浏览器解析');
+    assert.match(pageScripts.at(-1)[1], /lastIndexOf\('\['\)/, '正文来源引用要按方括号解析，不能把正则转义吃掉');
+    assert.match(pageScripts.at(-1)[1], /current = '错误'/, '错误计数标题要归到错误组');
+    assert.match(pageScripts.at(-1)[1], /open\(task\.slice\(2\)\)/, '正文任务引用要剥掉 P: 前缀再选中 DOM 任务');
+    assert.match(ppage.body, /未归里程碑/, '没有里程碑归属的任务也必须留在执行组');
+    assert.match(ppage.body, /project-nav\{order:5;flex-basis:100%;min-width:0;max-width:100%/, '窄屏导航不能撑出视口');
+    assert.match(ppage.body, /project-nav button\{padding:4px 6px;font-size:12px\}/, '窄屏六个导航要压缩到一屏');
     assert.match(ppage.body, /data-lv="overview"/, '项目页要带四档切换');
     assert.match(ppage.body, /返回会话/, '项目页要留一条回会话画布的路');
     assert.match(ppage.body, /back-session/, '回会话的链接要有稳定的类名（样式与测试都靠它）');
@@ -957,13 +1168,48 @@ test('hub：一个端口服务所有会话，/health 只报 hub，同端口不�
     assert.match(ppage.body, /收尾后更新/, '任务模型要标明只在收尾同步后更新');
     assert.match(ppage.body, /livebox/, '会话实时要有稳定的容器，轮询才能原地重画');
     assert.match(ppage.body, /liveSig/, '轮询要比较会话实时位，步数变了也得重画');
-    assert.match(ppage.body, /id="insights"/, '项目页要有经验与画像的位置');
+    assert.match(ppage.body, /contextSig/, '上下文生成或缓存失效后也要刷新六组视图');
+    for (const section of ['overview', 'content', 'rules', 'errors', 'execution', 'sources']) {
+      assert.match(ppage.body, new RegExp(`data-section="${section}"`), `项目页缺少 ${section} 导航`);
+      assert.match(ppage.body, new RegExp(`id="panel-${section}" data-panel="${section}"`), `项目页缺少 ${section} 面板`);
+    }
+    assert.match(ppage.body, /body\.dataset\.section = active/, '切换组时要同步 body 状态，缩放与嵌入样式才有依据');
+    assert.match(ppage.body, /panel\.hidden = name !== active/, '六组同一时间只显示一组');
+    assert.match(ppage.body, /function contextStatus\(\)/, '上下文必须区分有效、缺失、过期与失败');
+    assert.match(ppage.body, /context\.validation && context\.validation\.ok !== true/, '校验失败不能冒充可读上下文');
+    assert.match(ppage.body, /function evidenceLink/, '任务与验收证据要有来源链接');
+    assert.match(ppage.body, /line=.*evidenceLink|evidenceLink[\s\S]*?line=/, '证据链接要带源行号');
+    assert.match(ppage.body, /真实计费未测/, '启发式估算不能冒充真实宿主 tokenizer');
+    assert.match(ppage.body, /id="insights"/, '项目页要有项目经验的位置');
+    assert.match(ppage.body, /id="zproject"/, '项目区要有独立标题');
     assert.match(ppage.body, /经验 · 按阶段/, '经验块要按阶段收拢');
-    assert.match(ppage.body, /用户画像 · 做事方式/, '画像块要标明它是什么');
+    assert.match(ppage.body, /项目经验与规则/, '项目区要放项目级经验与规则');
     assert.match(ppage.body, /维度覆盖/, '画像卡要显示目标/边界/验收等维度覆盖');
     const pdata = JSON.parse((await get(8792, `/p/${pkey}/data.json`)).body);
     assert.ok('live' in pdata, '项目页 data.json 必须带会话实时，而不只是任务模型');
     assert.ok('insights' in pdata, 'data.json 必须带经验与画像，5 秒轮询才能刷新');
+    assert.ok('context' in pdata && 'contextCache' in pdata, 'data.json 必须带单项目上下文与缓存状态');
+    assert.deepEqual(pdata.tasks, projectView(pst).tasks, 'HTTP 任务投影必须与共享领域投影逐字段一致');
+    assert.deepEqual(pdata.scopeCounts, projectView(pst).scopeCounts, 'HTTP 范围计数必须与共享投影一致');
+    assert.equal(pdata.tasks[0].acceptance[0].evidence[0].line, 1);
+    assert.ok(Array.isArray(pdata.context.sources) && pdata.context.sources.length, '项目页来源表必须由上下文生成器提供');
+    const firstSource = pdata.context.sources[0];
+    const sourceId = firstSource.id;
+    const sourcePage = await get(8792, `/p/${pkey}/source/${sourceId}`);
+    if (firstSource.kind === 'doc') {
+      assert.equal(sourcePage.status, 200, '文档来源入口必须可点开');
+      assert.ok(sourcePage.body.length > 0);
+    } else {
+      assert.equal(sourcePage.status, 302, '非文档来源入口必须跳到真实详情');
+      assert.match(sourcePage.headers.location, /^\/(?:s|p|app)(?:\/|\?|#|$)/);
+    }
+    const internalSource = pdata.context.sources.find((s) => s.kind !== 'doc');
+    if (internalSource) {
+      const jumped = await get(8792, `/p/${pkey}/source/${internalSource.id}`);
+      assert.equal(jumped.status, 302, '非文档来源要跳转到真实详情');
+      assert.match(jumped.headers.location, /^\/(?:s|p|app)(?:\/|\?|#|$)/);
+    }
+    assert.equal((await get(8792, `/p/${pkey}/source/D999`)).status, 404);
     assert.ok(pdata.insights && Array.isArray(pdata.insights.experience.groups), '经验要有分组结构');
     assert.ok(pdata.insights.profile && pdata.insights.profile.project && pdata.insights.profile.user, '画像要带两张表的条目');
     assert.ok(pdata.live.ok && pdata.live.members >= 1, '有会话的项目要带出成员');
@@ -1499,6 +1745,12 @@ test('块层：星图和 convledger steps 读同一份块表，每块都能被�
   assert.match(fs.readFileSync(`${tools}/src/view.mjs`, 'utf8'), /\(s\.say && String\(s\.say\)\.trim\(\)\)/, '没综述时标题用真人原话截断');
   assert.match(js, /pending: !!s\.pending/, '画布要拿到待补综述标记');
   assert.match(js, /' pending'/, '待补的块要带可辨识的类');
+  // 一块常含多段（一次提问后 Agent 连着干很多步）：详情里要逐段列出来，
+  // 但切块口径不变——点段号只是换到段详情，块编号/阶段/综述都不动。
+  assert.match(js, /这块里的 ' \+ p\.segIds\.length \+ ' 段/, '块详情要逐段列出内部段');
+  assert.match(js, /p\.segIds\.forEach/, '逐段清单要来自账本的 segIds');
+  assert.match(js, /selectSeg\(id\)/, '点段号要跳到段详情');
+  assert.match(css, /\.isegrow/, '逐段清单要有自己的样式');
   assert.match(css, /\.p\.pending::before/, '待补综述要有可见的角标');
   assert.match(js, /p\.gist \|\| p\.mark/, '远景先给标题，不拿用户原话的截段当卡面');
   assert.ok(!/你的要求 · 还没有块综述/.test(js), '没有综述时不许把用户原话当标题');
@@ -1512,6 +1764,15 @@ test('块层：星图和 convledger steps 读同一份块表，每块都能被�
   assert.match(appJs, /acadence/, '每个 Agent 卡片里要有节奏开关');
   assert.match(appJs, /closeoutCadence/, '卡片要能写收尾档位');
   assert.match(appJs, /summaryCadence/, '卡片要能写补账档位');
+  assert.match(appJs, /bookkeeper: '前台补账'/, '前台下拉要有「前台补账」档位');
+  assert.match(web('app.css'), /\.bkbar:not\(\[hidden\]\) \+ \.alertbar \{ margin-top: 0; \}/, '补账条与错题条相邻时不许叠出空白带');
+  assert.match(appHtml, /app\.css\?v=25/, '补账提示改版后样式缓存版本要推进');
+  assert.match(appHtml, /app\.js\?v=33/, '补账提示改版后脚本缓存版本要推进');
+  assert.match(appJs, /bk\.short \? bk\.short\.replace/, '面板只显示短状态，完整报错留 title');
+  assert.match(appJs, /bkChip\.title = BK_STATE\.title/, 'Agent 卡片角标悬浮可看完整原文');
+  assert.match(appJs, /Object\.keys\(labels\)\.forEach/, '下拉选项从档位表派生，不写死 each/every5/compact（否则前台三选项空白）');
+  assert.doesNotMatch(appJs, /\['each', 'every5', 'compact'\]\.forEach/, '档位选项不能再写死一套值');
+  assert.match(appJs, /'foreground', FOREGROUND_CN/, '前台下拉读的是 FOREGROUND_CN 档位表');
   assert.match(appJs, /setHostPref/, 'Agent 级开关要写到 hosts.<runner>');
   assert.doesNotMatch(appHtml, /Agent 节奏/, '模型配置页不再放节奏设置');
   assert.match(fs.readFileSync(new URL('../src/map.mjs', import.meta.url).pathname.replace(/^\/(\w:)/, '$1').replace(/\\/g, '/'), 'utf8'),
@@ -1539,9 +1800,13 @@ test('块层：星图和 convledger steps 读同一份块表，每块都能被�
   {
     const pp = fs.readFileSync(`${tools}/src/project-page.mjs`, 'utf8');
     assert.match(pp, /只画声明了依赖的/, '依赖图只画少数任务时要说清其余没声明依赖，别让读者以为图丢了内容');
-    assert.match(pp, /\.\.\.\(c\.cancelled \? \[\['已取消', c\.cancelled\]\] : \[\]\)/, '计数行要认「已取消」，否则与图上的已取消节点对不上数');
+    assert.match(pp, /\['已取消', countText\('cancelled'\)\]/, '计数行要认「已取消」，否则与图上的已取消节点对不上数');
+    assert.match(pp, /var countText = function \(key\) \{ return Number\.isFinite\(c\[key\]\) \? c\[key\] : '—'; \}/, '计数未知不能补成 0');
     assert.match(pp, /classList\.add\('embed'\)/, '工作台要能按 embed=1 隐藏自己的页头');
     assert.match(pp, /body\.embed \.bar \.zoom\{margin-left:0\}/, '嵌入时工作台只留缩放控件，品牌/返回/会话库让位给 App 外壳');
+    assert.match(pp, /\.zoom\{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-left:auto;min-width:0;max-width:100%\}/, '窄屏缩放条必须换行并受视口约束');
+    assert.match(pp, /\.task\{[^}]*min-width:0;overflow-wrap:anywhere\}/, '长任务标题与证据不得撑出窄屏');
+    assert.match(pp, /ul\.ev\{[^}]*overflow-wrap:anywhere\}/, '长证据串必须可断行');
   }
   assert.match(js, /function modelLabel/, '顶栏渲染前要走模型名称映射');
   assert.match(js, /mtag/, '当前模型要有「当前」徽标');
@@ -1634,7 +1899,7 @@ test('块层：星图和 convledger steps 读同一份块表，每块都能被�
     '旧的"点开＝对话框"还留着：那正是卡片被抬高、邻居变暗、插曲块不知道跑哪去的来源');
   assert.ok(!/tether|ghost|dragging/.test(js + css + html), '拖块/牵引线/残影的旧代码没撤干净');
   assert.ok(!/id="tidy"/.test(html), '「整理」按钮还在：流程图没有可拖走的块，这个按钮是死 UI');
-  assert.match(js, /p\.step == null \? '插' : p\.step/, '远景的插曲牌没有「插」字，读者还是不知道那是块什么');
+  assert.match(js, /p\.step == null \? '插' : pad2\(p\.i\)/, '远景的插曲牌没有「插」字，读者还是不知道那是块什么');
   assert.match(js, /function betweenText\(p\) \{[\s\S]{0,340}夹在第 /, '插曲块的详情里没写它夹在哪两步之间');
   assert.match(js, /function betweenShort\(p\) \{[\s\S]{0,220}夹 /, '插曲卡的短标签没写它夹在哪两步之间');
   assert.match(js, /p\.step == null\) \{[\s\S]{0,420}?factRow\('夹在哪', btw\)/,
@@ -1785,9 +2050,9 @@ test('块层：星图和 convledger steps 读同一份块表，每块都能被�
 
   assert.ok(!/factRow\('(句|段|回合|规模|计数行|已证|压缩|完成度)'/.test(blockInsp),
     '块右栏又把句/段/回合/规模这些账单行堆回来了——面板是摘要，不是账本');
-  assert.ok(!/segRows|p\.segIds\.forEach/.test(blockInsp), '块右栏还挂着段清单：用户要的是一段摘要，不是逐段列表');
+  assert.match(blockInsp, /p\.segIds\.forEach/, '块右栏要逐段列出内部段（2026-11-16 用户口径：一块常含多步，不能只剩一句开头）');
   assert.match(blockInsp, /dataset\.label = '查看原文'/, '右栏的正文入口不叫「查看原文」');
-  assert.match(js, /function bodyBlock\(id, host, btn\) \{[\s\S]{0,400}btn\.textContent = pre\.hidden \? label : '收起原文'/,
+  assert.match(js, /function bodyBlock\(id, host, btn(?:, after)?\) \{[\s\S]{0,400}btn\.textContent = pre\.hidden \? label : '收起原文'/,
     '正文按钮收起后没回到调用方给的叫法（块上是「查看原文」）');
 });
 
@@ -2314,41 +2579,52 @@ test('外挂表落盘前先按当前源重建：会话在 --put 之间长大了�
   fs.rmSync(base, { recursive: true, force: true });
 });
 
-// 下面三项钉的是「某一段特定历史会话（六个子代理在第 17 轮扇出、第一次压缩落在第几轮）」
-// 的手工核对表。那段会话还在长、内容会变，拿活的当基准就会时红时绿。
-// 要恢复只有一条路：把那段 jsonl 冻结成夹具并让 CALIBRATION 指向它。
-// 在冻结之前如实跳过，不假红也不假装通过。
-const CAL_SKIP = { skip: '需要冻结的校准会话快照：把那段 jsonl 存成夹具并让 CALIBRATION 指向它（详见下方注释）' };
-test('calibration session: the six research subagents fired as one fan-out at turn 17', CAL_SKIP, () => {
-    const f = facts.fanouts.find((x) => x.turn === 17);
-    assert.ok(f, 'turn 17 fan-out missing');
-    const agent = f.calls.find((c) => c.name === 'Agent');
-    assert.equal(agent.count, 6, `expected 6 parallel Agent calls, got ${agent?.count}`);
-    assert.equal(facts.branches.hosts['17']?.length, 6, 'the six branches must hang back on turn 17');
-  });
-test('calibration session: the first compaction is the one the experiments measured', CAL_SKIP, () => {
-    const b = facts.boundaries[0];
-    assert.equal(b.preTokens, 170947);
-    assert.equal(b.messagesSummarized, 239);
-    assert.equal(b.line, 389);
-  });
-test('calibration session: turn/tool totals and the mass table match the hand-counted answer key', CAL_SKIP, () => {
-    assert.equal(facts.boundaries[0].toolCallsBefore, 71, 'pre-boundary tool calls (P16 ground truth)');
-    assert.ok(facts.turns.total >= 109);
-    const b = facts.boundaries[0];
-    const s = b.shareOfRunnerReportedContext;
-    assert.equal(s.dialogue, 0.025, 'experiment 1 measured dialogue at 2.5% of pre-compaction context');
-    // experiment 1 headlined 51.1% tool round-trips; that number came from a mixed
-    // bytes basis. On the rendered-content basis the same region is ~40%, and on the
-    // raw-record basis ~85% — the runner's own preTokens sits between them.
-    assert.ok(s.toolRoundTrip > 0.35 && s.toolRoundTrip < 0.45, `tool round-trips ${(s.toolRoundTrip * 100).toFixed(1)}% outside the content-basis band`);
-    assert.ok(s.thinking > 0.07 && s.thinking < 0.13);
-    assert.ok(b.attachmentRecords.share > 0.10 && b.attachmentRecords.share < 0.20);
-    // experiment 1 read 34% unattributed on a basis that still added attachment
-    // records. They now sit beside the basis (they repeat, so summing them can pass
-    // preTokens), which moves the same fact to 34% + their share — not a new number.
-    assert.ok(Math.abs(s.unattributed - (0.34 + b.attachmentRecords.share)) < 0.05, 'unattributed drifted from experiment 1 (prompt 34% + attachment records)');
-  });
+// 这三项原来钉的是「某一段特定历史会话（六个子代理在第 17 轮扇出、第一次压缩落在第几轮）」
+// 的手工核对表。那段会话还在长、别的机器上也没有，拿活的当基准就会时红时绿，冻结前只能常年跳过。
+// 现在改为 `calibrationFixture()` 现场造一份结构相同的会话：轮次、扇出、边界行号与
+// runner 上报的数字都由夹具给定，验的仍是同一条解析链，但不再依赖任何真实会话的内容。
+test('synthetic calibration: six Agent calls on one turn are reported as a fan-out', () => {
+  const f = calibrationFixture();
+  const hit = f.facts.fanouts.find((x) => x.turn === 17);
+  assert.ok(hit, 'turn 17 fan-out missing');
+  const agent = hit.calls.find((c) => c.name === 'Agent');
+  assert.equal(agent?.count, 6, `expected 6 parallel Agent calls, got ${agent?.count}`);
+  assert.equal(f.facts.toolCalls.topNames.Agent, 6, '六个 Agent 调用没有全部进工具计数');
+});
+
+test('synthetic calibration: a compaction boundary keeps the runner-reported numbers verbatim', () => {
+  const f = calibrationFixture();
+  const b = f.facts.boundaries[0];
+  assert.equal(b.preTokens, 12000);
+  assert.equal(b.messagesSummarized, 239);
+  assert.equal(b.line, 11, '夹具里的第一个压缩边界固定落在第 11 行');
+  assert.equal(b.trigger, 'auto');
+  assert.equal(b.postTokens, 3000);
+  assert.equal(b.durationMs, 4321);
+  assert.equal(b.compactionRatio, 0.75);
+  assert.equal(b.tokensSaved, 9000);
+});
+
+test('synthetic calibration: turn/tool totals and the mass table reconcile with the fixture', () => {
+  const f = calibrationFixture();
+  const b = f.facts.boundaries[0];
+  // 20 个真人轮 + 每轮一次工具调用；边界前只有前 4 轮，所以是 4 次调用。
+  assert.equal(f.facts.turns.total, 20);
+  assert.equal(f.facts.turns.human, 20);
+  assert.equal(f.facts.toolCalls.total, 16 + 6 + 3);
+  assert.equal(b.toolCallsBefore, 4, 'pre-boundary tool calls should be counted from the fixture');
+  assert.equal(b.turnsBefore, 4);
+  const s = b.shareOfRunnerReportedContext;
+  const parts = [s.dialogue, s.toolRoundTrip, s.thinking, s.unattributed, s.carried].filter((x) => x != null);
+  assert.ok(Math.abs(parts.reduce((a, x) => a + x, 0) - 1) <= 0.01,
+    `构成占比应回到 1，实际 ${JSON.stringify(s)}`);
+  assert.ok(s.toolRoundTrip > 0, `工具往返必须被量出来：${JSON.stringify(s)}`);
+  assert.ok(s.dialogue < s.toolRoundTrip, `夹具里对话远少于工具参数：${JSON.stringify(s)}`);
+  assert.equal(b.reconciles.preTokens, 12000);
+  assert.ok(b.reconciles.measuredContentBasis <= b.reconciles.preTokens,
+    `内容口径不得超过 runner 上报：${b.reconciles.bracket}`);
+  assert.equal(b.attachmentRecords.share, 0);
+});
 
 test('rule is the sixth move: the same six gates, the same refusals', () => {
   // The rule cell must not be a self-report box. Pick a short sentence the segment
@@ -2375,7 +2651,7 @@ test('rule is the sixth move: the same six gates, the same refusals', () => {
   assert.equal(rule.revision, false);
   for (const [label, bad, re] of [
     ['unresolvable evidence', { ...rule, evidence: [m.sentences.length + 400] }, /解不到本段句子/],
-    ['invented file', { ...rule, takeaway: `见 no_such_file_xyz.mjs 里的 42.71%` }, /编造嫌疑/],
+    ['invented file', { ...rule, takeaway: `见 ${absentFixtureFile(m.ground)} 里的 42.71%` }, /编造嫌疑/],
     ['handle off the rule', { ...rule, topic: '一个 takeaway 里没有的把手' }, /没有逐字出现/],
     ['no citation', { ...rule, evidence: [] }, /没有引用就不算有据/],
     ['move off the enum', { ...rule, move: 'rules' }, /move 不是六类之一/],
@@ -2492,16 +2768,38 @@ test('skill 正本：只写命令名，且每个命令都真实存在', () => {
       assert.ok(new RegExp(`client: '${c}'`).test(inst), `Skill 安装表里少了 ${c}`);
     }
   }
-  // 各宿主各装一份：装了的必须与渲染后的正本逐字一致（没装的机器不勉强）；
-  // 公开仓不假定开发机已装用户级 Skill，这一比对只在私有的开发机自测里做。
+  // 各宿主各装一份：装了的必须与渲染后的正本逐字一致（没装的机器不勉强）
+  for (const host of ['.qoder', '.claude', '.workbuddy', '.config/opencode']) {
+    const installed = path.join(os.homedir(), host, 'skills', 'convledger', 'SKILL.md');
+    if (fs.existsSync(installed)) {
+      assert.equal(fs.readFileSync(installed, 'utf8'), rendered, `${host} 的用户级 Skill 与渲染后的正本不一致：跑 node tool/skill/install.mjs`);
+    }
+  }
+});
+
+test('Skill 安装：Qoder CN 的配置别名不吞掉标准 Qoder 副本', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'convledger-skill-paths-'));
+  try {
+    const targets = skillTargets({
+      home,
+      env: { QODER_CONFIG_DIR: path.join(home, '.qoder-cn') },
+    });
+    const qoder = targets.find((x) => x.client === 'qoder');
+    const qoderCn = targets.find((x) => x.client === 'qoder-cn');
+    assert.equal(qoder.dir, path.join(home, '.qoder', 'skills', 'convledger'));
+    assert.equal(qoderCn.dir, path.join(home, '.qoder-cn', 'skills', 'convledger'));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 // 新设备适配：只对真装了的宿主动手；Node 不够就别假装能接 OpenCode。
 test('setup 检测：宿主不存在不写配置，缺 node:sqlite 不接 OpenCode', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'convledger-setup-'));
   const qoderConf = path.join(home, 'qoder-conf');
-  fs.mkdirSync(qoderConf, { recursive: true });
-  // Qoder 的源目录要真在：计数只认"这台机器上有源"，没源就归到投影缓存那一栏
+  fs.mkdirSync(path.join(qoderConf, 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(qoderConf, 'settings.json'), JSON.stringify({ native: true }));
+  // 默认源目录留作诱饵：环境变量覆盖后，计数与来源都必须走自定义根。
   fs.mkdirSync(path.join(home, '.qoder', 'projects'), { recursive: true });
   const rows = hostRows({
     sessions: [{ runner: 'qoder' }, { runner: 'qoder' }, { runner: 'claude-code' }],
@@ -2535,7 +2833,7 @@ test('宿主在线判定：进程名/命令行认得出，仓库自身脚本不�
   assert.equal(m.opencode.interactive, true);
   assert.equal(m['claude-code'].any, false);
   assert.equal(m.workbuddy.any, false);
-  const ps = ['node /usr/local/bin/claude-code', 'codex --help', 'node /repo/convledger/tool/hooks/opencode.mjs brief'];
+  const ps = ['node /usr/local/bin/claude-code', 'codex --help', 'node <repo>/tool/hooks/opencode.mjs brief'];
   const p = matchHostProcesses(ps);
   assert.equal(p['claude-code'].interactive, true);
   assert.equal(p.codex.interactive, true);
@@ -2543,6 +2841,33 @@ test('宿主在线判定：进程名/命令行认得出，仓库自身脚本不�
   const svc = matchHostProcesses(['D:/npm-global/@opencode/cli/bin/opencode.exe serve --service']);
   assert.equal(svc.opencode.any, true, '后台服务进程要认得出');
   assert.equal(svc.opencode.interactive, false, '只剩后台服务不算界面在线');
+});
+
+test('后台进程查询不创建控制台：OpenCode 走 wscript，Git 子进程隐藏', () => {
+  const status = fs.readFileSync(new URL('../src/status.mjs', import.meta.url), 'utf8');
+  const context = fs.readFileSync(new URL('../src/project-context.mjs', import.meta.url), 'utf8');
+  const helper = fs.readFileSync(new URL('../opencode-state.vbs', import.meta.url), 'utf8');
+  assert.match(status, /spawnSync\('wscript\.exe', \[OPENCODE_STATE\][^\r\n]*windowsHide: true/, '同步状态查询不能再用 PowerShell 控制台进程');
+  assert.match(status, /execFileAsync\('wscript\.exe', \[OPENCODE_STATE\][^\r\n]*windowsHide: true/, '异步状态查询也不能创建控制台');
+  assert.doesNotMatch(status, /powershell\.exe/, 'OpenCode 命令行探测不再派生 PowerShell');
+  assert.match(helper, /GetObject\("winmgmts:/, 'WMI 查询由 GUI 子系统 wscript 直接完成');
+  assert.match(helper, /On Error Resume Next[\s\S]*WScript\.Quit 0/, '查询失败必须静默退出，不能弹脚本错误框');
+  assert.match(helper, /WScript\.Quit 1/, '退出码 1 表示仅有后台服务');
+  assert.match(helper, /WScript\.Quit 2/, '退出码 2 表示存在交互进程或查询失败');
+  assert.match(context, /execFileSync\('git'[\s\S]*windowsHide: true/, '项目上下文的后台 Git 查询必须隐藏窗口');
+});
+
+test('Windows 可执行查找直接读 PATH，不派生 where 控制台', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'convledger-find-exe-'));
+  const name = `convledger-probe-${process.pid}`;
+  const exe = path.join(base, `${name}.EXE`);
+  try {
+    fs.writeFileSync(exe, 'probe');
+    const found = findExe(name, { platform: 'win32', env: { PATH: base, PATHEXT: '.EXE' }, now: Date.now() });
+    assert.equal(found, exe.replace(/\\/g, '/'));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test('OpenCode 标题读新表 session_v2（2.2.6 迁表后旧表停更）', async () => {
@@ -2570,8 +2895,11 @@ test('App 看板：会话数用「个」、未建账不写 0 段、手动刷新�
   assert.match(js, /force=1/, '手动刷新要绕过 8 秒缓存');
   assert.match(js, /online === true/, '卡片要显示在线/使用中');
   assert.match(js, /后台服务/, '只剩 serve --service 时要与在线区分');
+  assert.match(js, /最近事件/, '宿主卡片上最后一条是事件证据，不是补账档位');
+  assert.match(js, /宿主事件停在/, '事件断了要提示重启宿主/修钩子');
   const css = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
   assert.match(css, /\.alive/, '在线状态要有样式');
+  assert.match(css, /\.awarn/, '事件断线提示要有样式');
 });
 
 // 快捷方式那两段 PowerShell 曾经少写一个闭括号：解析不过去 → catch 形同不存在 → 用户只看到
@@ -2587,7 +2915,7 @@ test('快捷方式的 PowerShell 正文：括号成对，失败要说人话', ()
   }
   assert.ok(shortcutPs('D:/x/y').includes('MISS:'), '建快捷方式要能报告"这台机器没有这个目录"');
   assert.ok(shortcutPs('D:/x/y').replace(/\\/g, '/').includes('D:/x/y/tool/open-app.vbs'), '快捷方式指向本仓的 open-app.vbs（应用窗口）');
-  assert.ok(shortcutPs('D:/x/y').replace(/\\/g, '/').includes('D:/x/y/tool/web/convledger.ico'), '快捷方式用抠掉白底后的多尺寸图标');
+  assert.ok(shortcutPs('D:/x/y').replace(/\\/g, '/').includes('D:/x/y/tool/web/convledger-v3.ico'), '快捷方式用多尺寸新文件名绕开图标缓存');
   const cli = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
   assert.match(cli, /cmd === 'app'/, 'CLI 要提供 app 命令');
   assert.match(cli, /openAppWindow\(/, 'app 命令要用应用窗口打开');
@@ -2603,15 +2931,65 @@ test('快捷方式的 PowerShell 正文：括号成对，失败要说人话', ()
   assert.match(cli, /r\.pending/, '并发启动时 CLI 要说明「正在打开、不再开第二扇」');
   const tray = fs.readFileSync(new URL('../tray.ps1', import.meta.url), 'utf8');
   assert.match(tray, /System\.Windows\.Forms\.NotifyIcon/, '关窗后要缩成系统托盘小图标');
-  assert.match(tray, /ContextMenuStrip/, '托盘图标右键要有菜单');
+  assert.match(tray, /TrayShadowForm/, '右键菜单要用自绘圆角面板，不再是 Win95 风格系统菜单');
+  assert.doesNotMatch(tray, /System\.Windows\.Forms\.ContextMenuStrip/, '托盘右键不再用系统旧式上下文菜单');
+  assert.match(tray, /TrayMenuRow/, '菜单项要自绘（悬停胶囊、图标、危险色）');
+  assert.match(tray, /TrayArt/, '图标用矢量代码按目标像素重绘，不是把大图缩小');
+  // 托盘每几秒把 TrayArt 写回应用窗，托盘用旧配色 = 任务栏永远是旧图标（2026-11-27 实测）
+  assert.match(tray, /Color\.FromArgb\(17, 17, 17\)/, '托盘要用账本锚点的碳黑底');
+  assert.match(tray, /Color\.FromArgb\(245, 245, 245\)/, '托盘要用账本锚点的纸白气泡');
+  assert.match(tray, /Color\.FromArgb\(220, 55, 60\)/, '托盘要有信号红锚点');
+  assert.doesNotMatch(tray, /static readonly Color (Navy|Cyan|Purple)/, '托盘不能再用青紫渐变旧配色');
+  assert.match(tray, /RoundedRect\(/, '托盘图标底形要与新 ICO 的圆角方块一致');
+  assert.match(tray, /SetProcessDPIAware/, '托盘进程要 DPI 感知，否则 125%/150% 下整窗会被放大发虚');
+  assert.match(tray, /Sx\(/, '菜单尺寸按 DPI 缩放，不能写死 96dpi 像素');
+  assert.match(tray, /Keep-HubWarm/, '托盘在后台要保活 hub，点开时不重新建快照');
+  assert.match(tray, /Resolve-Node/, '托盘自己解析 node.exe，别信可能被空格截断的启动参数');
+  assert.match(tray, /Notify-Fail/, '打开失败要给可见回执，不能静默没反应');
+  assert.match(tray, /Start-WarmHelper/, '关窗后要留一扇离屏热窗，点开不重载');
+  assert.match(tray, /FindAppWindow/, '隐藏窗口没有 MainWindowHandle，要按进程枚举窗口');
+  assert.match(tray, /ForceForeground/, '托盘点开要能突破前台锁把窗口提到最前');
+  assert.match(tray, /WM_SETICON/, '任务栏按钮要直接换窗口图标（Chromium 只给 16px favicon）');
+  assert.match(tray, /GetHicon/, '图标要在真实像素尺寸下重绘成 HICON，不能缩大图');
+  assert.match(tray, /Sync-AppIcons/, 'Chromium 换回 favicon 后托盘要再盖回清晰图标');
+  assert.match(tray, /function Stop-Hub/, '退出托盘要显式停 hub（hub 不再按空闲自杀）');
+  assert.match(tray, /'map', '--stop'/, '停 hub 走 convledger map --stop');
+  // 重启必须真的关掉旧页面再开新窗口：只发 WM_CLOSE 会被 Edge 忽略，单实例锁又把新窗口吸回去。
+  assert.match(tray, /function Stop-WarmHelper/, '重启前要先停掉离屏热窗助手');
+  assert.match(tray, /function Get-AppProcs/, '要能按 app-profile 认出本工具的浏览器进程');
+  assert.match(tray, /Stop-Process -Id \$q\.ProcessId -Force/, '优雅关闭失败要强制清掉专用 profile 进程');
+  const restartFn = tray.slice(tray.indexOf('function Restart-App'), tray.indexOf('function Keep-HubWarm'));
+  assert.ok(restartFn.includes('Stop-WarmHelper') && /\$bin restart 2>&1/.test(restartFn), '托盘重启要停热窗后交给独立 CLI，不能把时序冻在托盘进程里');
+  assert.match(restartFn, /tray-restart\.log/, '硬重启要有独立日志，失败能说人话');
+  assert.doesNotMatch(restartFn, /Stop-AppWindow\(\)|Stop-Hub\(\)|Start-App\(\)/, '托盘不要再内联一套关窗/停 hub/开窗，避免吃旧代码');
+  const warm = fs.readFileSync(new URL('../warm-app.ps1', import.meta.url), 'utf8');
+  assert.match(warm, /--window-position=-32000,-32000/, '热窗先开在屏幕外');
+  assert.match(warm, /ShowWindow\(\$h, 0\)/, '热窗载入后要隐藏，不能占着任务栏');
+  assert.match(warm, /hub\.json/, '热窗地址取自当前 hub（端口与 token）');
+  assert.match(warm, /disable-renderer-backgrounding/, '隐藏时要关掉渲染节流，否则点开先白屏');
   assert.match(tray, /add_MouseClick/, '左键点托盘图标要能打开');
+  assert.match(tray, /MouseButtons\]::Left[\s\S]{0,80}Show-App/, '左键单击直接出画面，不要求再点菜单');
+  assert.match(tray, /ShowWindowAsync[\s\S]{0,240}SetForegroundWindow/, '已有窗口要先恢复再置前，而不是每次重开');
+  assert.match(tray, /right[\s\S]{0,60}Show-Menu/i, '右键打开自绘菜单');
   assert.match(tray, /restartLabel/, '托盘右键要有重启');
+  assert.match(tray, /\[switch\]\$Restart/, '托盘要有内部硬重启触发口，便于脱离菜单真机验收');
+  assert.match(tray, /if \(\$Restart\)[\s\S]{0,80}Restart-App/, '内部触发口要跑和用户点菜单同一条重启路径');
+  const trayLaunchSrc = fs.readFileSync(new URL('../tray-launch.vbs', import.meta.url), 'utf8');
+  assert.match(trayLaunchSrc, /For i = 3 To WScript\.Arguments\.Count - 1/, '托盘启动器要能透传 -Restart 等内部开关');
   assert.match(tray, /CloseMainWindow/, '重启要先关旧应用窗');
   assert.match(tray, /ApplicationContext/, '托盘消息循环不能因没有窗体而退出');
-  assert.doesNotMatch(tray, /PictureBox|CaptureThumb/, '不要再放桌面浮动预览卡');
+  assert.doesNotMatch(tray, /CaptureThumb/, '不要再放桌面浮动预览卡');
+  assert.ok(/^[\x00-\x7F]*$/.test(tray), '托盘脚本保持纯 ASCII，PowerShell 5.1 才不会把中文读成乱码');
+  assert.match(tray, /\[Console\]::OutputEncoding = \[System\.Text\.Encoding\]::UTF8/, '托盘日志按 UTF-8 解码 Node 输出，不能写乱码');
   assert.match(setupSrc, /ensureTray/, '应用窗启动时要带起托盘助手');
   assert.doesNotMatch(setupSrc, /MainWindowTitle -match 'convledger'/, '不能用标题兜底认应用窗，普通浏览器页也会带 convledger 标题');
   assert.match(cli, /await fetch\(u/, 'app 命令要先预取看板，再把窗口拉起来');
+  assert.match(cli, /convledger restart \[--port N\]/, 'CLI 要暴露硬重启命令，托盘不再自己拼时序');
+  const restartSrc = fs.readFileSync(new URL('../src/desktop-restart.mjs', import.meta.url), 'utf8');
+  assert.match(restartSrc, /closeAppProcesses/, '硬重启要清掉本项目专用 profile 的全部浏览器进程');
+  assert.match(restartSrc, /isPortFree/, '停 hub 后必须等端口释放，不能发个信号就算停了');
+  assert.match(restartSrc, /fresh=1/, '硬重启新窗要带 fresh=1，不能先铺旧快照');
+  assert.match(restartSrc, /CONVLEDGER_NO_TRAY/, 'CLI 重启不能再拉一个托盘进程');
   const appHtmlSrc = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
   const appJsSrc = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   assert.match(appHtmlSrc, /id="boot"/, '看板首帧要有深色启动层，不能白屏');
@@ -2619,10 +2997,327 @@ test('快捷方式的 PowerShell 正文：括号成对，失败要说人话', ()
   // 后台重算快照时 App 壳转小圈、前台不冻结（PRD-refresh）
   assert.match(appHtmlSrc, /id="updating"/, 'App 壳要有后台更新转圈入口');
   assert.match(appJsSrc, /getElementById\('updating'\)/, 'App 壳要按 refreshing 切换转圈');
-  assert.match(appJsSrc, /st\.refreshing \|\| \(sess && sess\.refreshing\)/, 'status 或 sessions 任一在重算都要转圈');
+  assert.match(appJsSrc, /\(st && st\.refreshing\) \|\| \(sess && sess\.refreshing\)/, 'status 或 sessions 任一在重算都要转圈（细文案在 paintUpdating 里算）');
+  assert.match(appJsSrc, /function paintSnap\(/, '从托盘点开的新窗口要先铺上次的快照，别从白屏重来');
+  assert.match(appJsSrc, /function saveSnap\(/, '每次拉到状态后要留下可秒开的快照');
+  assert.match(appJsSrc, /if \(paintSnap\(\)\) \{\s*SNAP_RESTORED = true/, '有快照时先画上次的画面，别从白屏重来');
+  assert.match(appJsSrc, /localStorage\.setItem\(SNAP_KEY/, '快照存在本机浏览器里，不往 hub 写');
+  assert.match(appJsSrc, /fresh=1[\s\S]{0,120}return false/, 'fresh=1 的新窗必须跳过旧快照，重启要真的看到当前状态');
   const appCssSrc = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
   assert.match(appCssSrc, /\.updating\[hidden\] \{ display: none/, '转圈隐藏时要真的不占位（author display 会盖掉 hidden）');
   assert.match(appCssSrc, /@keyframes uspin/, 'App 转圈动画要有 keyframes');
+  // 发现卡不灰；接/摘后要即时刷新（用当前快照的 discovered，不是上一轮 LAST.st）
+  assert.doesNotMatch(appJsSrc, /el\('article', 'agent off'\)/, '已识别的 agent 不做灰卡');
+  assert.match(appJsSrc, /capsRow\(/, '每张卡要标 Hook/MCP/Skill/CLI 四层能力');
+  assert.match(fs.readFileSync(new URL('../src/status.mjs', import.meta.url), 'utf8'), /caps: \{ hook:/, 'status 要给出四层能力');
+  assert.match(appJsSrc, /allOn \? '已连接' : '一键连接'/, '全连后一键连接要显示已连接');
+  assert.match(appJsSrc, /if \(allOn\) connect\.disabled = true/, '已连接按钮要禁用');
+  assert.match(appJsSrc, /agent mini/, '无法连接的 agent 用一行小卡');
+  assert.doesNotMatch(appJsSrc, /chips\.appendChild\(chip\('Skill 已装'/, '能力点已表达状态，不再排文字条');
+  assert.match(appJsSrc, /renderAgents\(st\.hosts, st\.discovered\)/, '发现列表要跟着当前状态渲染');
+  assert.doesNotMatch(appJsSrc, /renderDiscovered\(LAST\.st/, '别再用上一轮的 discovered 渲染');
+  // 用户画像独立成一级页面（左栏），不再塞在工作台里
+  assert.match(appHtmlSrc, /data-view="profile"/, '左栏要有画像入口');
+  assert.match(appHtmlSrc, /class="profilegrid" id="profilegroups"/, '画像页要有紧凑分组容器');
+  assert.match(appJsSrc, /panel profilecard/, '画像分类块不拉伸短内容');
+  const profileCss = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+  assert.match(profileCss, /\.profilegrid \{ column-count: 2; column-gap: 16px; \}/, '画像按内容量双列平铺');
+  assert.match(profileCss, /break-inside: avoid/, '画像分类块不能跨列拆开');
+  assert.doesNotMatch(profileCss, /#profilegroups[^}]*height:/, '画像容器不写死高度');
+  assert.match(appJsSrc, /loadProfile\(/, '画像页要按 /profile.json 加载');
+  assert.match(fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8'), /url === '\/profile\.json'/, 'hub 要提供画像数据');
+});
+
+test('D1.6：画像/功能读取失败不渲染为空成功', () => {
+  const appJsSrc = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.match(appJsSrc, /var LAST_PROFILE = null;/, '画像要保留上次成功数据');
+  assert.match(appJsSrc, /var LAST_FEATURES = null;/, '功能表要保留上次成功列表');
+  assert.match(appJsSrc, /var LAST_MISTAKES = null;/, '错题页要保留上次成功数据');
+  assert.match(appJsSrc, /画像读取失败/, '画像失败要显示原因');
+  assert.match(appJsSrc, /功能表读取失败/, '功能表失败要显示原因');
+  assert.match(appJsSrc, /错题读取失败/, '错题页失败要显示原因');
+  assert.match(appJsSrc, /loadProfile\(true\)/, '画像失败要给专用重试');
+  assert.doesNotMatch(appJsSrc, /r\.ok \? r\.json\(\) : \{ entries: \[\] \}/, '读取 500 不能渲染成 0 条');
+  assert.doesNotMatch(appJsSrc, /r\.ok \? r\.json\(\) : \{ features: \[\] \}/, '功能 500 不能渲染成空列表');
+  const appCssSrc = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+  assert.match(appCssSrc, /\.fempty\.failed/, '功能失败提示要有样式');
+  assert.match(appCssSrc, /\.profile-fail/, '画像失败面板要有样式');
+  assert.match(appCssSrc, /\.fm \{[^}]*min-width: 0;[^}]*text-overflow: ellipsis;/, '功能详情过长要收在栏内，不能撑破面板');
+  assert.match(appJsSrc, /fm\.title = f\.detail/, '详情被省略时要能悬停看到全文');
+  const mapSrc = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+  assert.match(mapSrc, /warnings = userGuardDoc\.corrupt/, '永久错题表损坏要在画像响应里如实提示');
+});
+
+test('桌面启动空框：Windows 隐藏守护就绪后再显示', () => {
+  const setup = fs.readFileSync(new URL('../src/setup.mjs', import.meta.url), 'utf8');
+  const cli = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
+  const helper = fs.readFileSync(new URL('../app-window.ps1', import.meta.url), 'utf8');
+  const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+  const appJs = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const tray = fs.readFileSync(new URL('../tray.ps1', import.meta.url), 'utf8');
+  assert.match(setup, /path\.join\(TOOL, 'app-window\.ps1'\)/, 'Windows 开窗必须走隐藏守护');
+  assert.match(setup, /spawnSync\('powershell\.exe', helperArgs/, '守护失败要同步拿到退出码，不能异步静默');
+  assert.match(setup, /spawnSync\('powershell\.exe', helperArgs, \{ stdio: 'ignore'/, '守护必须忽略标准流：Edge 会继承 PowerShell 管道，默认 encoding 会误报 ETIMEDOUT');
+  assert.match(setup, /let recovered = win \? focusAppWindow\(profile, opts\) : null;[\s\S]*if \(win && !recovered && profileAlive\(opts\)\) recovered = waitForAppWindow/, '守护报错后先认领已经长出来的应用窗，再决定是否退回普通浏览器');
+  assert.match(cli, /if \(r\.warning\)[\s\S]*未再开普通浏览器窗口/, '认领成功时只提示守护误报，不再开第二扇浏览器窗');
+  assert.match(setup, /CONVLEDGER_APP_BROWSER: exe[\s\S]*CONVLEDGER_APP_URL: url[\s\S]*CONVLEDGER_APP_PROFILE: profile/, '浏览器、URL 与 profile 走环境变量，不把 token 拼进 PowerShell 命令');
+  assert.doesNotMatch(setup, /if \(win && fs\.existsSync\(helper\)\)/, 'Windows 缺守护时不能静默退回直启浏览器');
+  assert.match(setup, /if \(!pid && !fs\.existsSync\(lock\)\) return openAppWindow\(url, opts\)/, '首个启动器释放锁却没有留下窗口时，等待方必须重新完整开窗，不能永远 pending');
+  assert.match(setup, /public static IntPtr Find\(HashSet<uint> ids\)[\s\S]*ids\.Contains\(pid\)[\s\S]*Chrome_WidgetWin_1[\s\S]*IsWindowVisible\(h\)/, '聚焦要枚举专用 profile 的真实可见应用窗，不能依赖 Edge 根进程可能为 0 的 MainWindowHandle');
+  assert.doesNotMatch(setup, /\$pr\.MainWindowHandle/, '应用窗聚焦不能再依赖 MainWindowHandle');
+  assert.match(setup, /Name='msedge\.exe' OR Name='chrome\.exe'/, 'Edge 与 Chrome 的专用 profile 都要能聚焦');
+  assert.match(helper, /\$startInfo\.UseShellExecute = \$false[\s\S]*\$startInfo\.CreateNoWindow = \$true[\s\S]*\$startInfo\.WindowStyle = \[System\.Diagnostics\.ProcessWindowStyle\]::Hidden[\s\S]*\[System\.Diagnostics\.Process\]::Start\(\$startInfo\)/, '浏览器用 CreateProcess 直起并请求隐藏，避开 ShellExecute 等到原生窗抢显后才返回的竞态');
+  assert.match(helper, /function ProfilePids[\s\S]*CommandLine\.Contains\(\$profile\)/, 'Edge 转发给已有热窗时要按 profile 找真实窗口所有者');
+  assert.match(helper, /GetWindowRect\(h, out r\)[\s\S]*area <= bestArea[\s\S]*best = h/, 'Chromium 同进程有多个 widget 句柄时必须选最大应用窗，不能误守隐藏占位窗');
+  assert.match(helper, /if \(\$process\.HasExited -and \(\$i % 100\) -eq 0\)/, '启动 PID 的隐藏检查必须先于昂贵的 profile 扫描，避免抢显空窗');
+  assert.match(helper, /for \(\$i = 0; \$i -lt 3000; \$i\+\+\)[\s\S]*Start-Sleep -Milliseconds 5/, '守护以 5ms 轮询，Chromium 抢显的白闪要在一帧内收回');
+  assert.match(helper, /public static int HideAll\(uint pid\)[\s\S]*Chrome_WidgetWin_1[\s\S]*IsWindowVisible\(h\)[\s\S]*ShowWindow\(h, 0\)/, '同 profile 的所有可见 widget 都要藏，不能漏掉 0,0 辅助窗');
+  assert.doesNotMatch(helper, /ShowWindow\(\$lastHandle, 9\)/, '超时不能把尚未就绪的隐藏窗强行显示成空框');
+  assert.match(helper, /\$candidatePids = @\(\$profilePids\) \+ @\(\[uint32\]\$process\.Id\)/, '启动桩进程退出后仍能接管同 profile 的热窗');
+  assert.match(helper, /\$browserArgs = @\(\s*"--app=\$url"\s*"--user-data-dir=\$profile"/, '浏览器参数必须是多个独立数组项，不能靠字符串拼接被 PowerShell 合并');
+  assert.match(helper, /\$launchArgs = @\(\$browserArgs \| ForEach-Object \{ if \(\$_ -match '\\s'\) \{/, '只给含空白的参数加引号，避免 Windows PowerShell 把普通参数变成字面引号');
+  assert.doesNotMatch(helper, /\$args\s*=/, '不能复用 PowerShell 自动变量 args，正式链路曾把五个开关收敛成一项');
+  assert.doesNotMatch(helper, /ForEach-Object \{ '"' \+ \$_.Replace/, '不能把所有参数无差别包进引号');
+  assert.match(helper, /\$title -eq 'Convledger'[\s\S]*Start-Sleep -Milliseconds 50[\s\S]*ShowWindow\(\$handle, 9\)/, '标题就绪并稳定 50ms 后才恢复显示');
+  assert.match(html, /<title>正在打开 Convledger<\/title>/, 'HTML 初始标题不能冒充应用壳就绪');
+  assert.match(html, /window\.addEventListener\('load'[\s\S]*setTimeout\(function \(\)[\s\S]*setTimeout\(function \(\) \{ document\.title = 'Convledger';/, '启动骨架载入并跨过绘制间隔后才发出桌面就绪标题');
+  assert.doesNotMatch(appJs, /document\.title = DOC_TITLE/, '数据加载和视图切换不能提前发出桌面就绪标题');
+  assert.match(helper, /IsWindowVisible\(\$handle\)[\s\S]*ShowWindow\(\$handle, 0\)/, 'Chromium 抢显后必须在首帧前再次隐藏');
+  assert.doesNotMatch(helper, /--window-position/, '普通启动不传离屏坐标，保留 profile 的位置与尺寸记忆');
+  assert.ok(/^[\x00-\x7F]*$/.test(helper), '开窗守护保持纯 ASCII；PowerShell 5.1 无 BOM 时会把中文注释读成乱码并解析失败');
+  assert.match(helper, /Log \('spawn-begin rawArgc='[\s\S]*Log \('spawn-return pid='/, '启动日志要能量出进程创建返回是否晚于原生窗出现');
+  assert.match(helper, /\$windowStates = @\{\}[\s\S]*Log \('window pid='[\s\S]*Log \('hide pid='/, '窗口首次出现和抢显再隐藏都要有无 token 的毫秒证据');
+  assert.doesNotMatch(helper, /Log[^\r\n]*(?:\$url(?![A-Za-z0-9_])|\$profile(?![A-Za-z0-9_]))/, '守护日志不得写 URL 或 profile');
+  assert.match(cli, /if \(r\.error\)[\s\S]*process\.exitCode = 1/, '启动失败必须非零退出并指出日志');
+  assert.match(cli, /const shownUrl = u\.split\('\?'\)\[0\]/, 'CLI 展示地址必须去掉门禁 token');
+  assert.doesNotMatch(cli, /已聚焦现有应用窗口（\$\{u\}\)/, '成功输出不能把 token 写进快捷方式日志');
+  assert.match(tray, /& \$nodeExe \$bin app 2>&1 \| Out-File[^\r\n]*-Encoding utf8/, '托盘直接调用 Node，日志按 UTF-8 写，避开环境变量重复键陷阱');
+  assert.match(tray, /& \$nodeExe \$bin restart 2>&1 \| Out-File[^\r\n]*-Encoding utf8/, '托盘重启也直接调用 CLI，失败要看得到真实退出码');
+  assert.doesNotMatch(tray, /Start-Process[^\r\n]*\$bin[^\r\n]*'(?:app|restart)'/, '托盘不再用 Start-Process 启动 CLI');
+  assert.match(tray, /if \(\$code -ne 0\)[\s\S]*Notify-Fail/, '托盘启动失败必须显示气球（退出码为 null 不当成失败）');
+  assert.doesNotMatch(tray, /token is stale/, '不能把稳定的 Hub token 误写成重启失效');
+});
+
+test('UI 第二轮：说明页铺满、侧栏分组、启动三段与即时开窗', () => {
+  const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const cli = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /#view-guide\s*\{\s*max-width:\s*1100px/, '说明书不再限宽 1100px');
+  assert.match(css, /\.guide\s*\{\s*display:\s*grid;\s*grid-template-columns:\s*220px/, '说明书要有整页两栏骨架');
+  assert.match(html, /class="navgroup"/, '左栏要按工作区 / 系统分组');
+  assert.match(html, /id="boot"[\s\S]*data-step="3"/, '启动骨架要有三段状态');
+  assert.match(js, /function setBootStage\(/, '启动阶段要由真实事件推进');
+  assert.match(js, /setBootStage\(2, '读取账本…'\)/, 'status.json 返回才推进到读账本');
+  assert.match(js, /守卫必须读 st\.totals/, '旧 0 快照守卫读对字段层级');
+  assert.ok(cli.indexOf('openAppWindow(u)') < cli.indexOf('await fetch(u'), '双击入口要先开窗再后台预热');
+});
+
+test('秒开恢复：守卫读 totals、v1 不清空迁移、恢复上次 view、失败不清屏', () => {
+  const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.match(js, /var t = snap\.st && snap\.st\.totals/, '全 0 守卫必须读 st.totals，不能读顶层字段');
+  assert.match(js, /var OLD_SNAP_KEY = 'cl:snap:v1'/, 'v1 快照要能接着用');
+  assert.doesNotMatch(js, /removeItem\(OLD_SNAP_KEY/, '迁移不清空用户 localStorage');
+  assert.match(js, /SNAP_VIEW = VIEW_TITLE\[snap\.view\]/, '恢复上次看的页面');
+  assert.match(js, /showUpdating\('正在更新面板…'\)/, '恢复后顶部给出静默更新提示');
+  assert.match(js, /后台更新失败 · 显示上次数据/, '后台失败保留旧画面');
+  assert.match(js, /String\(LAST\.st\.at\) === String\(out\[0\]\.at\)/, '同一时刻不重复 render 闪屏');
+});
+
+test('字体硬规则：Allo 承接拉丁，中文不用等线，正文与等宽都不用细字', () => {
+  const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
+  const appCss = read('../web/app.css');
+  const atlasCss = read('../web/atlas.css');
+  const hubCss = read('../web/hub.css');
+  const fontsCss = read('../web/fonts.css');
+  const map = read('../src/map.mjs');
+  assert.match(fontsCss, /font-family:\s*"Allo UI"/, '素材库 Allo 要有 @font-face');
+  assert.match(fontsCss, /font-weight:\s*100 900/, 'Allo 要用真实可变字重');
+  assert.match(map, /\/fonts\/allo-ui\.woff2/, 'hub 要提供字体静态路由');
+  assert.match(appCss, /--sans:"Allo UI"[\s\S]*"Microsoft YaHei UI"/, '看板字体栈要拉丁 Allo + 中文雅黑');
+  for (const [name, css] of [['app.css', appCss], ['atlas.css', atlasCss], ['hub.css', hubCss]]) {
+    assert.doesNotMatch(css, /DengXian|等线/, `${name} 不许再用等线作字体`);
+    assert.doesNotMatch(css, /font:\s*400|font-weight:\s*400/, `${name} 不许用 400 细字`);
+  }
+  const arch = read('../web/architecture.html');
+  assert.doesNotMatch(arch, /DengXian|等线/, '架构页不许再用等线');
+  assert.match(arch, /"Allo UI"/, '架构页要用新字体栈');
+  for (const p of ['../web/app.html', '../web/atlas.html', '../web/hub.html', '../web/architecture.html']) {
+    assert.match(read(p), /href="\/fonts\.css"/, `${p} 要引入字体表`);
+  }
+});
+
+test('冷启动空壳：不渲染、不写快照、加速轮询直到真数据', () => {
+  const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.match(js, /function isColdShell\(st\)/, '要有冷空壳判定');
+  assert.match(js, /st\.refreshing !== true/, '冷空壳必须要求 refreshing');
+  assert.match(js, /allZero && !\(st\.hosts \|\| \[\]\)\.length/, '冷空壳三条件同时成立');
+  assert.match(js, /if \(isColdShell\(st\) \|\| st\.readError \|\| sess\.readError \|\| freshnessFailed\(st\.freshness\) \|\| freshnessFailed\(sess\.freshness\)\) return;/, 'saveSnap 不许写冷空壳或失败载荷');
+  assert.match(js, /if \(isColdShell\(out\[0\]\)\) \{[\s\S]{0,600}return;/, '冷空壳成功分支要提前返回，不 render');
+  assert.match(js, /pollMs = 1000/, '冷空壳期间 1 秒轮询');
+  assert.match(js, /timer = setTimeout\(load, pollMs\)/, '正常轮询回到 5 秒');
+  assert.match(js, /Date\.now\(\) - COLD_SINCE > 30000/, '无快照时 30 秒超时落空状态');
+});
+
+test('新图标与左栏信号：账本锚点无渐变，五处提醒绑定真实事件', () => {
+  const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
+  const favicon = read('../web/favicon.svg');
+  const appHtml = read('../web/app.html');
+  const appCss = read('../web/app.css');
+  const js = read('../web/app.js');
+  const manifest = JSON.parse(read('../web/manifest.webmanifest'));
+  assert.doesNotMatch(favicon, /linearGradient|radialGradient|#38e1f0|#8b5cf6/, '新图标不许再用渐变和青紫配色');
+  assert.match(favicon, /#111111[\s\S]*#F5F5F5[\s\S]*#D53740/, '新图标要用碳黑 / 纸白 / 信号红');
+  assert.ok(manifest.icons.every((i) => i.src.includes('?v=4')), 'manifest 图标要破缓存');
+  for (const s of ['sessions', 'canvas', 'work', 'profile', 'usage']) {
+    assert.match(appHtml, new RegExp('data-sig="' + s + '"'), `左栏要有 ${s} 信号锚点`);
+  }
+  assert.match(appCss, /\.navsig\.spin/, '地图加载转圈要有样式');
+  assert.match(appCss, /\.navsig\.live/, '运行中会话要有呼吸点');
+  assert.match(js, /cl:seen:usage:v1[\s\S]*cl:seen:profile:v1[\s\S]*cl:seen:work:v1/, 'seen 键要独立');
+  assert.doesNotMatch(js, /removeItem\(SEEN|removeItem\('cl:seen/, '信号不删用户 localStorage');
+  assert.match(js, /addEventListener\('load', function \(\) \{ setCanvasLoading\(false\)/, '地图 iframe 加载完要停转圈');
+  for (const f of ['icon-16-v2.png', 'icon-32-v2.png', 'icon-192-v2.png', 'icon-512-v2.png']) {
+    assert.ok(fs.existsSync(new URL('../web/icons/' + f, import.meta.url)), `${f} 要存在`);
+  }
+});
+
+test('顶部挖空与品牌融合：横条无边框、Convledger 进左栏、扫光只跑一次', () => {
+  const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+  const top = html.match(/<header class="top">([\s\S]*?)<\/header>/);
+  assert.ok(top, '顶部容器还在，供工具按钮定位');
+  assert.doesNotMatch(top[1], /id="viewtitle"|id="sub"/, '标题与状态不再占顶部横条');
+  assert.match(html, /class="brandrow"[\s\S]*id="viewtitle"[\s\S]*id="sub"[\s\S]*?<\/div>/, '标题与状态进左栏品牌块');
+  assert.match(html, /class="brandname">Convledger</, '图标旁要有 Convledger 品牌名');
+  assert.match(css, /\.top \{ height: 0; padding: 0; border: 0; background: transparent; position: static; \}/,
+    '顶部横条不能留底色和边框');
+  assert.match(css, /font: 700 16px\/1\.2 "Allo UI"/, '品牌名用 Allo 实字重');
+  assert.match(css, /brand-sweep 1\.6s ease-out 1 forwards/, '品牌扫光只跑一次');
+  assert.match(css, /\.alertbar \{\s*margin-top: 60px/, '红条要给工具按钮留够空白');
+  assert.match(css, /\.alertbar \{ margin-top: 52px; padding: 7px 12px; \}/, '窄屏红条也要避让按钮');
+  assert.match(css, /\.alertbar:not\(\[hidden\]\) ~ main \{ padding-top: 16px; \}/, '红条出现时主区不要多出空白');
+  assert.match(html, /href="\/app\.css\?v=\d+"/, 'app.css 要破缓存，旧窗刷新才能拿到赞赏按钮与故障切换 UI');
+});
+
+test('模型配置页：精简文案、状态总览与模型折叠', () => {
+  const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.match(html, /id="llmstatus"/, '模型配置页要有状态总览条');
+  assert.match(html, /src="\/app\.js\?v=\d+"/, 'app.js 要破缓存');
+  // key 卡空闲文案不能再写死「收尾或会话结束时」——和看板「收尾=每轮」看起来像两回事（2026-11-27）
+  assert.doesNotMatch(js, /收尾或会话结束时自动起/, 'key 卡旧文案还在，和看板档位口径不一致');
+  assert.match(js, /收尾=' \+ cc \+ ' · 每个真人回合结束检查欠项/, 'key 卡要按实际收尾档位显示');
+  assert.match(js, /CADENCE_TIP/, '三组档位下拉要有悬停说明');
+  assert.match(js, /接了模型后这条不生效，后台循环自己按最近 4 块 \/ 积压 1 块分批/, '补账档位要说清接模型后不生效');
+  assert.match(html, /与「缺 5 块」设置无关/, '说明页要说清两档位的关系');
+  assert.doesNotMatch(html, /贴过的 key 都记在这台机器/, '长解释文字不该再占首屏');
+  assert.doesNotMatch(html, /贴一个 API key，工具自己认出它属于哪家/, '表单长提示要压缩');
+  assert.match(css, /\.llmstatus \{/, '状态条样式存在');
+  assert.match(css, /#view-settings:not\(\[hidden\]\) \{ max-width: 860px; display: grid; gap: 12px; \}/, '设置页改为紧凑网格');
+  assert.match(css, /\.llmkeys \.kgroups \{ display: grid; grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/, '模型三组平铺，窄屏再单列');
+  assert.match(js, /function renderLlmStatus\(d\)/, '状态条由 llm.json 渲染');
+  assert.match(js, /lastCloseout/, '状态条要显示后台补账是否跑过');
+  assert.match(js, /last\.endpoint/, '最近调用要显示实际接口');
+  assert.match(js, /lvattempts/, '故障切换尝试要有独立展示区');
+  assert.match(js, /m\.withdrawn \? '模型已撤回'/, '撤回模型要有明确状态');
+  assert.match(css, /\.lvattempts \{/, '故障尝试列表样式存在');
+  assert.match(js, /addGroup\(k\.inUse \? '当前使用' : '当前选择'/, '当前模型单独成组');
+  assert.match(js, /addGroup\('可用'/, '免费低价与显式恢复模型单独成组');
+  assert.match(js, /addGroup\('当前不用'/, '昂贵与弃用模型单独成组');
+  assert.match(js, /items\.slice\(0, 8\)/, '每组模型 chip 默认折叠到 8 个');
+  assert.match(js, /自动路由 · auto\/cheap/, '自动路由不再把普通 auto 当低成本');
+  assert.match(js, /route\.title = '普通 auto 与具体旗舰模型不用于后台'/, '自动路由细则放悬停提示');
+  assert.match(js, /function restoreModel\(m, button\)/, '自动排除与手动弃用都要有统一恢复入口');
+  assert.match(js, /allowedModels: allowed/, '恢复必须持久化显式允许清单');
+  assert.match(js, /'moffbtn mdisable'/, '弃用按钮要有危险色钩子');
+  assert.match(js, /'moffbtn mrestore'/, '恢复按钮要有独立绿色钩子');
+  assert.doesNotMatch(js, /仍须符合免费或低价策略才可用于后台/, '恢复文案不能继续拒绝昂贵模型');
+  assert.match(css, /\.mchip\.on \{[^}]*color: var\(--ok\)/, '当前使用模型标绿');
+  assert.match(css, /\.mchip\.excluded,[\s\S]{0,180}background: rgba\(213,55,64,\.07\)[^}]*color: var\(--bad\)/, '当前不用整框标红');
+  assert.match(css, /\.moffbtn\.mdisable \{[^}]*color: var\(--bad\)/, '弃用操作使用危险色');
+});
+
+test('地图卡片 v3：三档递进、近景四行原话标题、块内逐段条目、阶段归属与连接质感', () => {
+  const css = fs.readFileSync(new URL('../web/atlas.css', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../web/atlas.js', import.meta.url), 'utf8');
+  assert.match(css, /--cw:\s*360px/, '卡片世界宽度要放大到 360px');
+  assert.match(css, /--ch-near:\s*490px/, '近景盒高要放大到 490px（容纳原话与逐段条目）');
+  assert.match(css, /--ch-mid:\s*420px/, '中景盒高要放大到 420px');
+  assert.match(js, /var CW = 360;/, 'JS 布局宽度与 CSS 同步');
+  assert.match(js, /near: 490/, 'JS 近景盒高与 CSS 同步');
+  assert.match(js, /mid: 420/, 'JS 中景盒高与 CSS 同步');
+  assert.match(css, /\.p\.tn \.ptitle \{[^}]*-webkit-line-clamp:\s*4/, '近景标题支持四行');
+  // 两张目标图的可取之处：原话基本完整 + 块内逐段「做了什么」，只加不替换
+  assert.match(js, /function askTitle\(p, tier\)/, '标题要能优先取真人原话');
+  assert.match(js, /var ASK_MAX = \{ mid: 42, near: 88 \}/, '原话按档限宽，不静默裁字');
+  assert.match(js, /function buildSegs\(p, limit\)/, '要有块内逐段条目渲染');
+  assert.match(js, /g\.appendChild\(buildSegs\(p, 2\)\)/, '中景给两条逐段条目');
+  assert.match(js, /g\.appendChild\(buildSegs\(p, 3\)\)/, '近景给三条逐段条目');
+  assert.match(css, /\.psegs \{/, '逐段条目样式存在');
+  assert.match(css, /\.psegtext \{[^}]*text-overflow: ellipsis/, '逐段标题超长要显式省略');
+  for (const cls of ['pbelong', 'pprove', 'pevidence', 'pprogress']) {
+    assert.match(css, new RegExp('\\.' + cls), `${cls} 样式存在`);
+    assert.match(js, new RegExp("'" + cls + "'"), `${cls} 在近景卡里渲染`);
+  }
+  assert.match(js, /阶段 \/ 章归属/, '近景显示阶段与章归属');
+  assert.match(js, /已证增量摘要/, '近景显示已证摘要');
+  assert.match(js, /原文依据标记/, '近景显示原文依据');
+  assert.match(css, /motion-ui-press-tilt-001/, '按压倾斜有素材来源署名');
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/, '卡片动效有降级');
+  const html = fs.readFileSync(new URL('../web/atlas.html', import.meta.url), 'utf8');
+  assert.match(html, /href="\/atlas\.css\?v=12"/, 'atlas.css 要破缓存');
+  assert.match(html, /src="\/atlas\.js\?v=11"/, 'atlas.js 要破缓存');
+  assert.match(css, /#world\[data-tier="glyph"\] \.tf \.fstep b \{ font-size: 32px; \}/, 'glyph 的 05 降到 32px');
+  assert.match(css, /#world\[data-tier="glyph"\] \.tf \.fstep i \{ display: inline; font-size: 32px/, 'glyph 的「步」提到 32px');
+  assert.match(css, /\.p \.fstep\.stepbadge b, \.p \.fstep\.stepbadge i \{ color: var\(--bg\); \}/,
+    '深色徽标里的数字要用背景色，不能被旧 .fstep b 写回黑色');
+  assert.match(css, /--ch-glyph:\s*130px/, 'glyph 档盒高与 JS 同步');
+  assert.doesNotMatch(css, /\[data-tier="glyph"\] \.tn, #world\[data-tier="glyph"\] \.tm, #world\[data-tier="glyph"\] \.fwhat \{ display: none/,
+    'glyph 档不能再隐藏标题');
+  assert.match(css, /#world\[data-tier="glyph"\] \.tf \.cardfoot \{ display: block/, 'glyph 档保留段支底脚');
+  assert.match(css, /#world\[data-tier="glyph"\] \.p::before \{ display: none/, 'glyph 档去掉完成度色带');
+  assert.match(js, /mflag/, '中景要有待补短 chip');
+  assert.match(js, /mprogress/, '中景要有进度条');
+  assert.match(js, /fstep stepbadge/, '远景要有深色步号徽标');
+  assert.match(js, /mstep stepbadge/, '中景要有深色步号徽标');
+  assert.match(js, /pnum stepbadge/, '近景要有深色步号徽标');
+  assert.match(js, /cardmeta[\s\S]*cardled/, '三档要有 meta 与绿色状态灯');
+  assert.match(css, /\.stepbadge\s*\{/, '徽标样式存在');
+  assert.match(css, /\.cardled\s*\{/, '状态灯样式存在');
+  assert.match(css, /#world\[data-tier="far"\] \.tf \.stepbadge/, '远景徽标字号按档放大');
+  assert.doesNotMatch(js, /msrc pend/, '中景不再显示整句待补综述');
+  assert.match(js, /meta\.appendChild\(el\('span', 'chip pend mflag'/, '待补短 chip 进状态行');
+  assert.match(js, /g\.appendChild\(meta\);[\s\S]{0,500}g\.appendChild\(mprog\)/, '中景状态 chip 行在进度条之前');
+  assert.match(css, /\.tm \.mtitle \{ min-height: 74px; \}/, '中景标题预留三行原话高度');
+  assert.match(css, /\.tm \.msolved \{ min-height: 46px; \}/, '中景解决行预留两行高度');
+  assert.match(css, /#world\[data-tier="mid"\] \.p \.mmeta \{ height: auto; min-height: 48px; overflow: visible/,
+    '中景状态 chip 两行完整显示不裁切');
+});
+
+test('图标清晰度：ICO 多尺寸、快捷方式新路径、favicon-v3 存在', () => {
+  const root = new URL('../web/', import.meta.url);
+  const ico = fs.readFileSync(new URL('convledger-v3.ico', root));
+  const count = ico.readUInt16LE(4);
+  assert.ok(count >= 5, `ICO 至少要 5 个尺寸帧，实际只有 ${count}`);
+  const sizes = new Set();
+  for (let i = 0; i < count; i++) {
+    const w = ico[6 + i * 16] || 256;
+    sizes.add(w);
+  }
+  for (const s of [16, 24, 32, 48, 64, 128, 256]) assert.ok(sizes.has(s), `ICO 缺 ${s}px 帧`);
+  assert.match(fs.readFileSync(new URL('../src/setup.mjs', import.meta.url), 'utf8'), /convledger-v3\.ico/, '快捷方式要指向新 ICO 绕开缓存');
+  const appHtml = fs.readFileSync(new URL('app.html', root), 'utf8');
+  const manifest = fs.readFileSync(new URL('manifest.webmanifest', root), 'utf8');
+  assert.match(appHtml, /favicon-v3\.ico\?v=4/, '页签小图标用新 ICO');
+  assert.doesNotMatch(appHtml, /v=3/, '页内图标引用全部升到 v4');
+  assert.doesNotMatch(manifest, /v=3/, 'manifest 图标引用全部升到 v4');
+  assert.match(appHtml, /manifest\.webmanifest\?v=4/, 'manifest 本身也要破缓存');
+  const mapSrc = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+  assert.match(mapSrc, /'\/favicon-v3\.ico'/, 'hub 要提供新 ICO 路由');
+  assert.match(mapSrc, /'\/favicon\.ico': \['convledger-v3\.ico'/, '默认 favicon.ico 不能再回落到 16px 旧稿');
+  assert.match(mapSrc, /'\/convledger\.ico': \['convledger-v3\.ico'/, '旧路径也要给新 ICO');
 });
 
 // 一份"够真"的 Qoder 会话日志：真人回合带 humanInput，工具用 tool_use/tool_result 块，
@@ -2708,9 +3403,9 @@ test('新用户首跑：setup 一次就能用，卸载撤得干净', () => {
   const facts = JSON.parse(fs.readFileSync(`${store}/${sid}/facts.json`, 'utf8'));
   assert.equal(facts.turns.human, ASKS, '真人回合要数得出来');
 
-  // 宿主本来没有 settings.json：第一次注册要凭空建出这个文件，四个事件都在
+  // 宿主本来没有 settings.json：第一次注册要凭空建出这个文件，压缩边界、收尾与错题采集都在
   const settings = JSON.parse(fs.readFileSync(`${qoder}/settings.json`, 'utf8'));
-  assert.deepEqual(Object.keys(settings.hooks).sort(), ['PostCompact', 'PreCompact', 'SessionStart', 'Stop'], '压缩边界与收尾四个事件都要挂上');
+  assert.deepEqual(Object.keys(settings.hooks).sort(), ['PostCompact', 'PostToolUse', 'PreCompact', 'PreToolUse', 'SessionStart', 'Stop'], '压缩边界、收尾与错题采集六个事件都要挂上（PreToolUse 记意图防漏记）');
   const skillFile = `${qoder}/skills/convledger/SKILL.md`;
   const repoRoot = path.resolve(tools, '..').replace(/\\/g, '/');
   assert.equal(fs.readFileSync(skillFile, 'utf8'), renderSkill(fs.readFileSync(new URL('../skill/convledger/SKILL.md', import.meta.url), 'utf8'), repoRoot), '装出去的 Skill 要渲染成真实仓库路径');
@@ -2741,7 +3436,7 @@ test('帮助免参数：--help 不被当成命令名，也不要求 --session', 
   for (const args of [['--help'], ['help'], []]) {
     const r = run(args);
     assert.equal(r.status, 0, `convledger ${args.join(' ') || '(裸)'} 该 exit 0，实际 ${r.status}：${String(r.stdout).split('\n')[0]}`);
-    assert.match(r.stdout, /^convledger — 会话结构账本/, '打出来的必须是用法行本体');
+    assert.match(r.stdout, /^convledger · v\d+\.\d+\.\d+ — 会话结构账本/, '打出来的必须是用法行本体');
     assert.ok(r.stdout.includes('convledger brief'), '用法里要列得出 brief');
   }
   // 反过来：真要读账本时，那道路由提示不能被顺手放宽
@@ -3071,6 +3766,71 @@ test('第三个 runner：WorkBuddy 的记录形状靠一份规范化视图接进
   fs.rmSync(base, { recursive: true, force: true });
 });
 
+test('Qoder 与 Qoder CN 同形记录按来源目录归因，按片建账也不串台', () => {
+  const base = fixture('qoder-family-source');
+  const oldQoder = process.env.QODER_CONFIG_DIR;
+  const oldCn = process.env.QODER_CN_CONFIG_DIR;
+  const oldProduct = process.env.QODER_PRODUCT_ID;
+  try {
+    const records = [
+      { type: 'workspace-directories', directories: ['D:/fixture/qoder-family'] },
+      { type: 'runtime-config', model: 'fixture-model' },
+      { type: 'user', humanInput: { text: '请检查这次宿主归因' }, message: { role: 'user', content: [{ type: 'text', text: '请检查这次宿主归因' }] } },
+      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '归因已经检查。' }] } },
+    ];
+    const raw = records.map((r) => JSON.stringify(r)).join('\n') + '\n';
+    const make = (dir, sid, extra = '') => {
+      const file = `${base}/${dir}/projects/D--fixture/${sid}.jsonl`;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, raw + extra);
+      return file;
+    };
+    const qoderFile = make('.qoder', 'qoder-source-0001');
+    const cnFile = make('.qoder-cn', 'qoder-cn-source-01');
+    assert.equal(detectAdapter(records)?.id, 'qoder', '目录外的旧夹具仍按 Qoder 形状兜底');
+
+    process.env.QODER_CONFIG_DIR = `${base}/.qoder`;
+    process.env.QODER_CN_CONFIG_DIR = `${base}/missing-cn`;
+    process.env.QODER_PRODUCT_ID = 'qoder';
+    assert.equal(adapterForSource(qoderFile)?.id, 'qoder');
+    assert.equal(detectAdapter(records, qoderFile)?.id, 'qoder');
+    assert.equal(project(qoderFile).runner, 'qoder');
+    assert.equal(build(qoderFile, { storeRoot: `${base}/store` }).ledger.runner, 'qoder');
+
+    process.env.QODER_CONFIG_DIR = `${base}/.qoder-cn`;
+    process.env.QODER_CN_CONFIG_DIR = `${base}/.qoder-cn`;
+    process.env.QODER_PRODUCT_ID = 'qoder-cn';
+    assert.equal(adapterForSource(cnFile)?.id, 'qoder-cn', 'Qoder CN 把两个配置变量都指向 .qoder-cn 时仍要认对');
+    assert.equal(detectAdapter(records, cnFile)?.id, 'qoder-cn', '.qoder-cn 不能被 .qoder 前缀或同形记录抢走');
+    assert.equal(detectAdapter(records, cnFile.replace('/.qoder-cn/', '/.qoder-cn-other/'))?.id, 'qoder', '来源根必须按目录边界匹配');
+    assert.equal(project(cnFile).runner, 'qoder-cn');
+    assert.equal(build(cnFile, { storeRoot: `${base}/store` }).ledger.runner, 'qoder-cn');
+
+    delete process.env.QODER_PRODUCT_ID;
+    assert.equal(adapterForSource(cnFile)?.id, 'qoder-cn', '脱离宿主进程后仍要按标准目录名消歧');
+    const listed = listSessions(ADAPTERS.filter((a) => a.id === 'qoder' || a.id === 'qoder-cn'));
+    assert.equal(listed.filter((s) => s.file === cnFile).length, 1, '两个适配器根相同时列出了重复会话');
+    assert.equal(listed.find((s) => s.file === cnFile)?.runner, 'qoder-cn', '会话清单的 runner 与建账不一致');
+
+    const longCn = make('.qoder-cn', 'qoder-cn-slice-001', JSON.stringify({
+      type: 'user', humanInput: { text: 'x'.repeat(SLICE_BYTES + 1024) },
+      message: { role: 'user', content: [{ type: 'text', text: 'x'.repeat(SLICE_BYTES + 1024) }] },
+    }) + '\n' + raw);
+    const windowed = indexWindowed(longCn, { storeRoot: `${base}/store` });
+    assert.equal(windowed.action, 'first', '夹具没有进入按片建账路径');
+    const ledger = JSON.parse(fs.readFileSync(`${base}/store/qoder-cn-slice-001/ledger.json`, 'utf8'));
+    assert.equal(ledger.runner, 'qoder-cn', '按片建账又按同形记录退回 qoder');
+  } finally {
+    if (oldQoder === undefined) delete process.env.QODER_CONFIG_DIR;
+    else process.env.QODER_CONFIG_DIR = oldQoder;
+    if (oldCn === undefined) delete process.env.QODER_CN_CONFIG_DIR;
+    else process.env.QODER_CN_CONFIG_DIR = oldCn;
+    if (oldProduct === undefined) delete process.env.QODER_PRODUCT_ID;
+    else process.env.QODER_PRODUCT_ID = oldProduct;
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('第四个 runner：OpenCode 的 SQLite 先投影成 append-only JSONL，再走同一条管线', async (t) => {
   let DatabaseSync;
   try { ({ DatabaseSync } = await import('node:sqlite')); }
@@ -3086,7 +3846,7 @@ test('第四个 runner：OpenCode 的 SQLite 先投影成 append-only JSONL，�
   `);
   const SID = 'ses_test0001';
   const ins = (sql, ...args) => db.prepare(sql).run(...args);
-  ins('insert into session values (?,?,?,?,?,?,?,?)', SID, 'calm-test', '测试会话', 'D:/work/demo', '{"id":"m1"}', 'build', 1000, 4000);
+  ins('insert into session values (?,?,?,?,?,?,?,?)', SID, 'calm-test', '测试会话', '<workspace>/demo', '{"id":"m1"}', 'build', 1000, 4000);
   ins('insert into message values (?,?,?,?,?)', 'msg_1', SID, 1000, 1000, JSON.stringify({ role: 'user' }));
   ins('insert into message values (?,?,?,?,?)', 'msg_2', SID, 2000, 3000, JSON.stringify({ role: 'assistant', modelID: 'm1' }));
   ins('insert into message values (?,?,?,?,?)', 'msg_3', SID, 3500, 3500, JSON.stringify({ role: 'user' }));
@@ -3106,7 +3866,7 @@ test('第四个 runner：OpenCode 的 SQLite 先投影成 append-only JSONL，�
   const text1 = fs.readFileSync(file, 'utf8');
   const lines = text1.trim().split('\n').map((l) => JSON.parse(l));
   assert.equal(lines[0].opencode, true, '投影第一行必须带 runner 身份');
-  assert.equal(lines[0].cwd, 'D:/work/demo');
+  assert.equal(lines[0].cwd, '<workspace>/demo');
   assert.ok(lines.some((l) => l.type === 'assistant' && l.message.content.some((b) => b.type === 'tool_use' && b.id === 'call_abc')), '工具调用没投影出来');
   assert.ok(lines.some((l) => l.type === 'user' && l.message.content.some((b) => b.type === 'tool_result' && b.tool_use_id === 'call_abc')), '工具结果没合成回投影');
   assert.ok(lines.some((l) => l.isCompactSummary), '压缩 part 没成为边界');
@@ -3177,10 +3937,11 @@ test('OpenCode 插件按 V2 形状：Plugin.define + session.hook("compaction") 
   assert.match(plugin, /ctx\.event\.subscribe\(/, '一轮结束要订阅事件流');
   assert.match(plugin, /session\.execution\.succeeded/, '服务端的一轮结束信号是 session.execution.succeeded（session.idle 只在 TUI 层）');
   assert.ok(!/types: \['session\.idle'\]/.test(plugin), 'session.idle 到不了服务端插件，别拿它挂收尾');
-  assert.match(plugin, /'internal', '--add'/, '后台会话要登记进内部表');
-  assert.match(plugin, /__CONVLEDGER_MAIN__/, '登记内部会话要走主 CLI，不能走 hook 入口');
-  assert.match(plugin, /switchModel/, '新建会话没有模型会 step.failed，要从源会话抄模型');
-  assert.match(plugin, /workers\.opencode/, '后台工作会话每家一段，OpenCode 不能抢 Qoder 的');
+  assert.match(plugin, /'model-policy', '--json'/, '派活前先确认 ConvLedger 有合格后台模型');
+  assert.match(plugin, /skip-no-cheap-model/, '没有低价模型时必须停止派活');
+  assert.match(plugin, /spawn\(NODE, \[MAIN, 'closeout'/, '后台必须走 ConvLedger 主 CLI，不能误用只输出提示词的 hook 入口');
+  assert.match(plugin, /call\(\['model-policy', '--json'\], MAIN\)/, '策略查询也必须走主 CLI，不能把提示词当 JSON');
+  assert.doesNotMatch(plugin, /switchModel|ctx\.session\.prompt|workers\.opencode/, '不许再借宿主 Agent 绕过统一模型策略');
   assert.ok(!/'experimental\.session\.compacting'\s*:/.test(plugin), '旧 hook 名在 2.x 里已不存在，不能再当键注册');
   assert.ok(!/output\.context\.push/.test(plugin), '旧插件的 output.context 形状在 2.x 里拿不到');
   const hook = fs.readFileSync(new URL('../hooks/opencode.mjs', import.meta.url), 'utf8');
@@ -3191,7 +3952,6 @@ test('OpenCode 插件按 V2 形状：Plugin.define + session.hook("compaction") 
   assert.match(inst, /plugin\/convledger\.js/, '安装时要清掉旧的 V1 单数目录插件');
 });
 
-// 宿主档案是单一事实来源：接了谁就必须有谁那页；状态只许三种口径，别写“已适配”。
 test('hook 认第三个 runner：transcript_path 只在已知根目录下才算数，注册形状按宿主方言', () => {
   const base = fixture('wb-hook');
   fs.rmSync(base, { recursive: true, force: true });
@@ -3226,23 +3986,32 @@ test('hook 认第三个 runner：transcript_path 只在已知根目录下才算�
   const led = JSON.parse(fs.readFileSync(`${base}/store/${SID}/ledger.json`, 'utf8'));
   assert.equal(led.runner, 'workbuddy', `hook 建的账本 runner 不对：${led.runner}`);
 
+  // 零前台是默认档位：本用例测的是派活机制，先显式打开前台。
+  fs.writeFileSync(`${base}/store/prefs.json`, JSON.stringify({ schema: 'convledger-prefs/1', foreground: 'on' }, null, 1));
   // 不再给 WorkBuddy 写死「压缩时」：默认跟机器级走，Stop 应该拦。
   const stopDefault = hook({ hook_event_name: 'Stop', transcript_path: real, stop_hook_active: false });
   assert.equal(stopDefault.status, 0, `WorkBuddy Stop 退出 ${stopDefault.status}：${stopDefault.stderr}`);
+  // 零前台（默认）：同一条 Stop 不再派给当前对话。
+  fs.rmSync(`${base}/store/prefs.json`, { force: true });
+  fs.rmSync(`${base}/store/${SID}/closeout-prompt.json`, { force: true });
+  const stopZero = hook({ hook_event_name: 'Stop', transcript_path: real, stop_hook_active: false });
+  assert.equal(String(stopZero.stdout || '').trim(), '', '零前台默认下 Stop 不该再派收尾');
+  // 本用例后面还按派活机制测，恢复前台档位。
+  fs.writeFileSync(`${base}/store/prefs.json`, JSON.stringify({ schema: 'convledger-prefs/1', foreground: 'on' }, null, 1));
   const sdd = JSON.parse(stopDefault.stdout);
   assert.equal(sdd.decision, 'block', 'WorkBuddy 不再有内置压缩时，默认应跟机器级走');
   assert.match(sdd.reason, /还没有任务表/, '首次收尾要提示建表');
 
   // 用户自己把 WorkBuddy 的收尾设成「压缩时」，Stop 才安静；这是设置页按 Agent 写入的同一形状。
   fs.writeFileSync(`${env.CONVLEDGER_HOOK_STORE}/prefs.json`,
-    JSON.stringify({ schema: 'convledger-prefs/1', hosts: { workbuddy: { summaryCadence: 'each', closeoutCadence: 'compact' } } }, null, 1));
+    JSON.stringify({ schema: 'convledger-prefs/1', foreground: 'on', hosts: { workbuddy: { summaryCadence: 'each', closeoutCadence: 'compact' } } }, null, 1));
   const stopCompact = hook({ hook_event_name: 'Stop', transcript_path: real, stop_hook_active: false });
   assert.equal(stopCompact.status, 0, `WorkBuddy Stop 退出 ${stopCompact.status}：${stopCompact.stderr}`);
   assert.equal(String(stopCompact.stdout).trim(), '', '显式设成压缩时后，Stop 不该再派收尾');
 
   // 再改回每轮：认得出人类消息、首次要建表。
   fs.writeFileSync(`${env.CONVLEDGER_HOOK_STORE}/prefs.json`,
-    JSON.stringify({ schema: 'convledger-prefs/1', hosts: { workbuddy: { summaryCadence: 'each', closeoutCadence: 'each' } } }, null, 1));
+    JSON.stringify({ schema: 'convledger-prefs/1', foreground: 'on', hosts: { workbuddy: { summaryCadence: 'each', closeoutCadence: 'each' } } }, null, 1));
   fs.rmSync(`${env.CONVLEDGER_HOOK_STORE}/${SID}/closeout-prompt.json`, { force: true });
   const stop = hook({ hook_event_name: 'Stop', transcript_path: real, stop_hook_active: false });
   assert.equal(stop.status, 0, `WorkBuddy Stop 退出 ${stop.status}：${stop.stderr}`);
@@ -3278,11 +4047,11 @@ test('hook 认第三个 runner：transcript_path 只在已知根目录下才算�
   assert.equal(typeof h.command, 'string');
   assert.ok(h.command.includes('ledger-brief.mjs'), `shell 串里没有本仓脚本：${h.command}`);
   assert.match(h.command, /--origin host/, '注册的命令行没带溯源标记');
-  // 路径里有空格（Windows 的 Program Files）必须加引号，否则 cmd 会拆开；
-  // POSIX 上的 /usr/bin/node 没有空格，不加引号是正确形态，不拿 Windows 的串去要求它。
-  const needsQuote = /[\s"']/.test(process.execPath);
-  assert.ok(needsQuote ? /^".*"\s/.test(h.command) : h.command.startsWith(process.execPath + ' '),
-    `node 路径处理不对（${needsQuote ? '含空格，必须加引号' : '无空格，不该硬加引号'}）：${h.command}`);
+  // WorkBuddy 用 bash -c 跑 command 字符串：反斜杠会被吃掉（exit 127，hook 静默不跑）。
+  // 路径必须正斜杠 + 始终加引号；POSIX 上同样成立，不拿 Windows 专属串去要求它。
+  assert.match(h.command, /^"[^"]+"\s+"[^"]+"\s+--origin host$/, `路径没加引号：${h.command}`);
+  assert.ok(!h.command.includes('\\'), `命令里还有反斜杠，bash 会吃掉整段路径：${h.command}`);
+  assert.ok(h.command.startsWith(`"${process.execPath.replace(/\\/g, '/')}" `), 'node 路径没规范化成 bash 安全形式');
   assert.deepEqual(reg.claw, { keep: true }, '别的顶层键被改了');
   assert.equal(reg.hooks.Stop[0].hooks[0].command, "bash '/c/x/hook.sh'", '别人的 hook 被删了或改了');
 
@@ -3292,6 +4061,41 @@ test('hook 认第三个 runner：transcript_path 只在已知根目录下才算�
   assert.deepEqual(Object.keys(after.hooks), ['Stop'], `卸载没摘干净（或误删了别人的）：${Object.keys(after.hooks)}`);
   assert.equal(after.hooks.Stop[0].hooks[0].command, "bash '/c/x/hook.sh'");
   assert.deepEqual(after.claw, { keep: true });
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('Qoder / Qoder CN hook 安装器使用 PATH Node，不保存宿主临时运行时', () => {
+  const base = fixture('qoder-family-install');
+  const dirs = { qoder: `${base}/qoder`, 'qoder-cn': `${base}/qoder-cn` };
+  const stale = path.join(base, 'vanished-host-runtime', 'node.exe');
+  const env = {
+    ...process.env,
+    QODER_CONFIG_DIR: dirs.qoder,
+    QODER_CN_CONFIG_DIR: dirs['qoder-cn'],
+    QODER_NODE_RUNTIME: stale,
+  };
+  for (const [client, dir] of Object.entries(dirs)) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({
+      keep: { client },
+      hooks: { Stop: [{ hooks: [{ type: 'command', command: stale, args: [`${tools}/hooks/ledger-brief.mjs`, '--origin', 'host'] }] }] },
+    }));
+    const installed = spawnSync(process.execPath, ['hooks/install.mjs', '--client', client], { cwd: tools, encoding: 'utf8', env });
+    assert.equal(installed.status, 0, `${client} 安装失败：${installed.stdout}${installed.stderr}`);
+    const settings = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+    assert.deepEqual(settings.keep, { client }, `${client} 的其它配置被改了`);
+    for (const event of ['SessionStart', 'PreCompact', 'PostCompact', 'Stop', 'PreToolUse', 'PostToolUse']) {
+      const mine = (settings.hooks[event] || []).flatMap((d) => d.hooks || [])
+        .filter((h) => h.name?.startsWith('convledger-'));
+      assert.equal(mine.length, 1, `${client} 的 ${event} 没有且只有一条 convledger hook`);
+      assert.equal(mine[0].command, 'node', `${client} 把会消失的宿主 Node 路径写进了 hook`);
+      assert.equal(mine[0].args[0], `${tools}/hooks/ledger-brief.mjs`);
+      assert.deepEqual(mine[0].args.slice(1), ['--origin', 'host']);
+    }
+    const backup = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json.bak-convledger'), 'utf8'));
+    assert.equal(backup.hooks.Stop[0].hooks[0].command, stale, '重注册前没有备份旧配置');
+    assert.equal(spawnSync('node', ['--version'], { encoding: 'utf8' }).status, 0, '当前 PATH 没有可用 Node');
+  }
   fs.rmSync(base, { recursive: true, force: true });
 });
 
@@ -3543,7 +4347,14 @@ test('/sessions.json 是只读清单；/open 与前缀地址都只跳规范地�
   });
   const h = await serveMap({ root, port: 8794, rebuildSec: 0 });
   try {
-    const list = JSON.parse((await req(8794, '/sessions.json')).body);
+    // /sessions.json 会先回缓存、后台 worker 再补算；机器忙时首包可能还是空快照。
+    // 断言不变，等它到 2 本（≤3s），别把时序当成功能坏。
+    let list = null;
+    for (let i = 0; i < 20; i++) {
+      list = JSON.parse((await req(8794, '/sessions.json')).body);
+      if (list?.counts?.sessions === 2) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
     assert.equal(list.current, null, '根下的清单不属于任何会话');
     assert.equal(list.counts.sessions, 2);
     assert.equal(list.counts.skipped, 1);
@@ -3581,7 +4392,7 @@ test('/sessions.json 是只读清单；/open 与前缀地址都只跳规范地�
 });
 
 // 项目层：归组只认 cwd 整串相等。大小写和尾斜杠是同一段路径的不同拼写（normCwd 合并），
-// 但父子目录是两个项目——前缀推断会把 D:/work 下所有子项目吞成一个「大项目」。
+// 但父子目录是两个项目——前缀推断会把 <workspace> 下所有子项目吞成一个「大项目」。
 test('项目层：cwd 整串相等才同组，无 cwd 只进未归组，键跨运行稳定', () => {
   const base = fixture('projects');
   fs.rmSync(base, { recursive: true, force: true });
@@ -3699,7 +4510,7 @@ function memoryFixture() {
     }
     return null;
   })();
-  return { base, src, root, project, sid8: 'memsessi', hash: short, say, segments: ledger.segments.length };
+  return { base, src, root, dir, ledger, project, sid8: 'memsessi', hash: short, say, segments: ledger.segments.length };
 }
 
 /** 用户层夹具：同一份前 240 行建两本账，只换 cwd 与文件名 → 两个项目。
@@ -3760,6 +4571,22 @@ test('项目记忆：闸门逐条拒（锚点/逐字/工具回执/截段/类别/
   if (!f.say) { t.skip('CALIBRATION 那段源整份没有中文真人原话（全是英文与工具回执），say 类证据造不出来'); return; }
   const ctx = memoryContext(f.root, f.project);
   assert.equal(ctx.members.length, 1);
+  // 工具回执当 say 的反例不能写死段号：CALIBRATION 那段源换一份，S03 里有没有真人话就变了。
+  // 从夹具原文里找一个真实存在的 tool_use_id，用它当「引文」；段里有没有人话决定报哪条错，
+  // 两条都表示同一件事——工具回执不能冒充真人原话。
+  const toolReceipt = (() => {
+    const raw = fs.readFileSync(f.src, 'utf8').split('\n');
+    for (const seg of f.ledger.segments) {
+      for (let i = seg.lineFrom - 1; i < seg.lineTo; i++) {
+        let o = null;
+        try { o = JSON.parse(raw[i] || '{}'); } catch { continue; }
+        const tr = Array.isArray(o?.message?.content) ? o.message.content.find((b) => b?.type === 'tool_result') : null;
+        if (tr?.tool_use_id) return { seg: seg.id, quote: tr.tool_use_id };
+      }
+    }
+    return null;
+  })();
+  assert.ok(toolReceipt, '夹具前几段里一个 tool_result 都没有——工具回执反例没有材料');
 
   // 一条记忆都没有时，第二段「现在到哪」照样答得出来（全部工具复算）
   const zero = memoryRead(f.root, f.project);
@@ -3784,7 +4611,11 @@ test('项目记忆：闸门逐条拒（锚点/逐字/工具回执/截段/类别/
   };
   reject({ evidence: [{ ...ev.rule, hash: '000000000000' }] }, /锚点对不上/, '假锚点');
   reject({ evidence: [{ ...ev.rule, quote: '夹具规则一：先测后改' }] }, /引文不是逐字原文/, '非逐字 claim');
-  reject({ evidence: [{ sid: f.sid8, seg: 'S03', hash: f.hash.S03, kind: 'say', quote: 'Bash cd' }] }, /没有真人原话/, '工具回执当 say');
+  const toolNode = readView(f.dir).nodes.find((n) => n.id === toolReceipt.seg);
+  const toolSayRe = typeof toolNode?.say === 'string' && toolNode.say.trim()
+    ? /不是这一段里真人的连续原话/
+    : /没有真人原话/;
+  reject({ evidence: [{ sid: f.sid8, seg: toolReceipt.seg, hash: f.hash[toolReceipt.seg], kind: 'say', quote: toolReceipt.quote }] }, toolSayRe, '工具回执当 say');
   reject({ evidence: [{ ...ev.say, quote: '这不是这一段里的原话' }] }, /不是这一段里真人的连续原话/, '编的 say');
   reject({ text: ev.say.quote }, /连续截段/, '截段当蒸馏');
   reject({ evidence: [ev.decision] }, /move 要是 rule/, '无 rule 的规则');
@@ -4165,12 +4996,11 @@ test('导出：项目里两份带元信息的文件，内容变了才存快照�
   const proj = `${base}/proj`;
   fs.mkdirSync(proj, { recursive: true });
   const sid = 'eeee5555-0000-0000-0000-000000000000';
-  fs.mkdirSync(`${root}/${sid}`, { recursive: true });
-  const ledgerFile = `${root}/${sid}/ledger.json`;
-  const writeLedger = (n) => fs.writeFileSync(ledgerFile, JSON.stringify({
-    sessionId: sid, runner: 'qoder', cwd: proj, builtAt: '2026-10-28T07:00:00.000Z',
-    segments: Array.from({ length: n }, (_, i) => ({ id: `S${String(i + 1).padStart(2, '0')}` })),
-  }));
+  const source = `${base}/${sid}.jsonl`;
+  const writeLedger = (n) => {
+    fs.writeFileSync(source, synthLines(sid, n, proj), 'utf8');
+    writeStore(root, build(source, { storeRoot: root }));
+  };
   writeLedger(2);
   const p = projectsOf(root, { withSteps: false }).projects[0];
   assert.ok(p && p.root === proj, '夹具项目没归组到 proj');
@@ -4232,8 +5062,9 @@ test('导出：项目里两份带元信息的文件，内容变了才存快照�
   const other = `${base}/proj2`;
   fs.mkdirSync(other, { recursive: true });
   const sid2 = 'ffff6666-0000-0000-0000-000000000000';
-  fs.mkdirSync(`${root}/${sid2}`, { recursive: true });
-  fs.writeFileSync(`${root}/${sid2}/ledger.json`, JSON.stringify({ sessionId: sid2, runner: 'qoder', cwd: other, builtAt: '2026-10-28T07:00:00.000Z', segments: [{ id: 'S01' }] }));
+  const source2 = `${base}/${sid2}.jsonl`;
+  fs.writeFileSync(source2, synthLines(sid2, 1, other), 'utf8');
+  writeStore(root, build(source2, { storeRoot: root }));
   const p2 = projectsOf(root, { withSteps: false }).projects.find((x) => x.root === other);
   const p2paths = exportPaths(root, p2);
   fs.mkdirSync(p2paths.dir, { recursive: true });
@@ -4248,8 +5079,9 @@ test('导出：项目里两份带元信息的文件，内容变了才存快照�
   const legacyProj = `${base}/proj3`;
   fs.mkdirSync(legacyProj, { recursive: true });
   const sid3 = 'aaaa7777-0000-0000-0000-000000000000';
-  fs.mkdirSync(`${root}/${sid3}`, { recursive: true });
-  fs.writeFileSync(`${root}/${sid3}/ledger.json`, JSON.stringify({ sessionId: sid3, runner: 'qoder', cwd: legacyProj, builtAt: '2026-10-28T07:00:00.000Z', segments: [{ id: 'S01' }] }));
+  const source3 = `${base}/${sid3}.jsonl`;
+  fs.writeFileSync(source3, synthLines(sid3, 1, legacyProj), 'utf8');
+  writeStore(root, build(source3, { storeRoot: root }));
   const p3 = projectsOf(root, { withSteps: false }).projects.find((x) => x.root === legacyProj);
   const legacy3 = legacyExportPaths(legacyProj);
   fs.mkdirSync(`${legacy3.dir}/archive`, { recursive: true });
@@ -4301,10 +5133,11 @@ test('用量：同一回复只算一次，没上报不记 0，注入与回读分
   const base = fixture('usage');
   const home = `${base}/home`;
   const qdir = `${home}/.qoder/projects/proj`;
+  const cndir = `${home}/.qoder-cn/projects/proj`;
   const cdir = `${home}/.claude/projects/proj`;
   const wdir = `${home}/.workbuddy/projects/proj`;
   const xdir = `${home}/.codex/sessions/2026/11/13`;
-  for (const d of [qdir, cdir, wdir, xdir, `${base}/store/sess1`]) fs.mkdirSync(d, { recursive: true });
+  for (const d of [qdir, cndir, cdir, wdir, xdir, `${base}/store/sess1`]) fs.mkdirSync(d, { recursive: true });
 
   // Qoder：token 全 0，只有 credits；同一 request_id 出现两次只算一次。
   const qline = (request, credits, ratio) => JSON.stringify({
@@ -4312,6 +5145,9 @@ test('用量：同一回复只算一次，没上报不记 0，注入与回读分
     usage: { request_id: request, input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, credits, context_usage_ratio: ratio },
   }) + '\n';
   fs.writeFileSync(`${qdir}/q1.jsonl`, qline('r1', 1.5, 0.5) + qline('r1', 1.5, 0.5) + qline('r2', 2, 0.9));
+  fs.writeFileSync(`${cndir}/cn1.jsonl`, qline('cn-r1', 0.5, 0.3) + qline('cn-r1', 0.5, 0.3) + qline('cn-r2', 1, 0.7));
+  fs.mkdirSync(`${cndir}/subagents`);
+  fs.writeFileSync(`${cndir}/subagents/child.jsonl`, qline('cn-sub', 0.25, 0.8));
 
   // Claude：同一 message.id 的两条记录带同一份 usage，只能计一次。
   const cline = (id, input, output, cache) => JSON.stringify({ type: 'assistant', message: { id, model: 'deepseek-flash', usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: cache, cache_creation_input_tokens: 0 } } }) + '\n';
@@ -4345,10 +5181,11 @@ test('用量：同一回复只算一次，没上报不记 0，注入与回读分
     { ts: '2026-11-13T00:00:03.000Z', op: 'notes', tokens: 0 },
   ].map((x) => JSON.stringify(x)).join('\n') + '\n');
 
-  const saved = { home: process.env.CONVLEDGER_USAGE_HOME, db: process.env.CONVLEDGER_OPENCODE_DB, codex: process.env.CONVLEDGER_CODEX_SRC };
+  const saved = { home: process.env.CONVLEDGER_USAGE_HOME, db: process.env.CONVLEDGER_OPENCODE_DB, codex: process.env.CONVLEDGER_CODEX_SRC, cn: process.env.QODER_CN_CONFIG_DIR };
   process.env.CONVLEDGER_USAGE_HOME = home;
   process.env.CONVLEDGER_OPENCODE_DB = `${base}/missing-opencode.db`;
   process.env.CONVLEDGER_CODEX_SRC = `${home}/.codex/sessions`;
+  process.env.QODER_CN_CONFIG_DIR = `${home}/.qoder-cn`;
   try {
     const store = `${base}/store`;
     const r = usageReport(store);
@@ -4359,6 +5196,12 @@ test('用量：同一回复只算一次，没上报不记 0，注入与回读分
     assert.equal(src.qoder.credits, 3.5, '同一 request_id 的 credits 被重复加了');
     assert.equal(src.qoder.events, 2, '同一 request_id 出现两次只该算一次请求');
     assert.equal(src.qoder.contextPeak, 0.9);
+
+    assert.equal(src['qoder-cn'].tokens, null, 'Qoder CN 同样只上报 credits，不能把 0 token 当实报');
+    assert.match(src['qoder-cn'].reason, /Qoder CN/);
+    assert.equal(src['qoder-cn'].credits, 1.75, 'Qoder CN 主会话与子代理按父会话归因，同一请求去重');
+    assert.equal(src['qoder-cn'].events, 3);
+    assert.equal(src['qoder-cn'].contextPeak, 0.8);
 
     assert.equal(src['claude-code'].tokens.input, 300, '同一 message.id 的 usage 被重复加了');
     assert.equal(src['claude-code'].tokens.cacheRead, 50);
@@ -4382,9 +5225,9 @@ test('用量：同一回复只算一次，没上报不记 0，注入与回读分
     assert.equal(r.totals.total, 452, '真实总量只加有上报的两家（Claude 330 + WorkBuddy 122），缓存命中不计');
     assert.equal(r.totals.all, 542, '含缓存的全量只作参考');
     assert.equal(r.totals.cacheRead, 90, '缓存命中单列，不进入真实合计');
-    assert.equal(r.totals.reportingSources, 2, '上报来源数要如实');
-    assert.equal(r.totals.missingSources, 3, '未上报来源也要数出来');
-    assert.equal(r.totals.credits, 3.5);
+    assert.equal(r.totals.reportingSources, 2, '只有 token 来源计入上报来源数，credits 单列');
+    assert.equal(r.totals.missingSources, 4, '未上报 token 的来源也要数出来');
+    assert.equal(r.totals.credits, 5.25);
 
     assert.equal(r.injections.count, 2, '只有 action=inject 且 tokens>0 才算注入');
     assert.equal(r.injections.tokens, 3000);
@@ -4418,19 +5261,20 @@ test('用量：同一回复只算一次，没上报不记 0，注入与回读分
     assert.equal(jsonRun.status, 0, jsonRun.stderr || jsonRun.stdout);
     const parsed = JSON.parse(jsonRun.stdout);
     assert.equal(parsed.ok, true);
-    assert.equal(parsed.sources.length, 5);
+    assert.equal(parsed.sources.length, 6);
     assert.equal(parsed.totals.total, 507);
     assert.equal(parsed.totals.all, 597);
     const textRun = spawnSync(process.execPath, [cli, 'usage', '--store', store], { encoding: 'utf8', env });
     assert.equal(textRun.status, 0, textRun.stderr);
     assert.match(textRun.stdout, /Qoder：.*未上报/, '文本回执也要写明未上报');
+    assert.match(textRun.stdout, /Qoder CN：.*credits 1\.75/, 'Qoder CN 独立展示 credits，不并入 Qoder');
     assert.match(textRun.stdout, /真实 507/, '文本回执只报真实用量');
     assert.match(textRun.stdout, /缓存命中 90（不计）/, '缓存命中单列并注明不计');
-    assert.match(textRun.stdout, /credits 3\.5/);
+    assert.match(textRun.stdout, /credits 5\.25/);
     const helpRun = spawnSync(process.execPath, [cli, 'help'], { encoding: 'utf8', env });
     assert.match(helpRun.stdout, /convledger usage/, '帮助里要有 usage');
   } finally {
-    for (const [k, v] of [['CONVLEDGER_USAGE_HOME', saved.home], ['CONVLEDGER_OPENCODE_DB', saved.db], ['CONVLEDGER_CODEX_SRC', saved.codex]]) {
+    for (const [k, v] of [['CONVLEDGER_USAGE_HOME', saved.home], ['CONVLEDGER_OPENCODE_DB', saved.db], ['CONVLEDGER_CODEX_SRC', saved.codex], ['QODER_CN_CONFIG_DIR', saved.cn]]) {
       if (v == null) delete process.env[k]; else process.env[k] = v;
     }
     fs.rmSync(base, { recursive: true, force: true });
@@ -4442,7 +5286,8 @@ test('工具归因：后台整段、回填后首个调用、工具回合分开�
   const home = `${base}/home`;
   const wdir = `${home}/.workbuddy/projects/proj`;
   const qdir = `${home}/.qoder/projects/proj`;
-  for (const d of [wdir, qdir, `${base}/store`]) fs.mkdirSync(d, { recursive: true });
+  const cndir = `${home}/.qoder-cn/projects/proj`;
+  for (const d of [wdir, qdir, cndir, `${base}/store`]) fs.mkdirSync(d, { recursive: true });
   const at = (s) => Date.UTC(2026, 10, 13, 0, 0, s);
 
   const human = (text, s) => JSON.stringify({ type: 'message', role: 'user', content: [{ type: 'input_text', text }], timestamp: at(s) }) + '\n';
@@ -4472,34 +5317,43 @@ test('工具归因：后台整段、回填后首个调用、工具回合分开�
   }) + '\n';
   const qhuman = JSON.stringify({ type: 'user', timestamp: new Date(at(0)).toISOString(), humanInput: { text: '补账', mode: 'prompt' }, message: { content: [{ type: 'text', text: '补账' }] } }) + '\n';
   fs.writeFileSync(`${qdir}/q-tool.jsonl`, qhuman + qline('r1', 2, 1, true) + qline('r2', 1, 2, false) + qhuman + qline('r3', 0.5, 11, false));
+  fs.writeFileSync(`${cndir}/cn-tool.jsonl`, qhuman + qline('cn-r1', 2, 1, true) + qline('cn-r2', 1, 2, false) + qhuman + qline('cn-r3', 0.25, 11, false));
   // 回填探针：0.5 秒后第一个模型调用是 m1，回填实际用量就是 m1 的真实用量。
-  fs.writeFileSync(`${base}/hook-probe.jsonl`, JSON.stringify({ ts: new Date(at(0) + 500).toISOString(), action: 'inject', event: 'SessionStart', session: 'w-tool', tokens: 100 }) + '\n');
+  fs.writeFileSync(`${base}/hook-probe.jsonl`, [
+    { ts: new Date(at(0) + 500).toISOString(), action: 'inject', event: 'SessionStart', session: 'w-tool', tokens: 100 },
+    { ts: new Date(at(0) + 500).toISOString(), action: 'inject', event: 'SessionStart', session: 'cn-tool', tokens: 100 },
+  ].map((x) => JSON.stringify(x)).join('\n') + '\n');
 
-  const saved = { home: process.env.CONVLEDGER_USAGE_HOME, db: process.env.CONVLEDGER_OPENCODE_DB, codex: process.env.CONVLEDGER_CODEX_SRC };
+  const saved = { home: process.env.CONVLEDGER_USAGE_HOME, db: process.env.CONVLEDGER_OPENCODE_DB, codex: process.env.CONVLEDGER_CODEX_SRC, cn: process.env.QODER_CN_CONFIG_DIR };
   process.env.CONVLEDGER_USAGE_HOME = home;
   process.env.CONVLEDGER_OPENCODE_DB = `${base}/missing-opencode.db`;
   process.env.CONVLEDGER_CODEX_SRC = `${home}/.codex/sessions`;
+  process.env.QODER_CN_CONFIG_DIR = `${home}/.qoder-cn`;
   try {
     const r = usageReport(`${base}/store`);
     const tool = r.totals.tool;
     assert.equal(tool.injection.real, 110, '回填实际用量是注入后第一个模型调用（m1）');
-    assert.equal(tool.injection.events, 1);
+    assert.equal(tool.injection.events, 2);
     assert.equal(tool.injection.unmatched, 0);
+    assert.equal(tool.injection.credits, 2, 'Qoder CN 注入后首个调用按 credits 归因');
     assert.equal(tool.background.real, 33, '后台会话整段都算工具用量');
     assert.deepEqual([tool.background.sessions, tool.background.calls], [1, 1]);
     assert.equal(tool.turns.real, 55, '同一回合里工具调用之后的模型调用也算工具回合；m1 已归回填，不再重复');
-    assert.equal(tool.turns.turnCount, 2, 'WorkBuddy 与 Qoder 各一个工具回合');
+    assert.equal(tool.turns.turnCount, 3, 'WorkBuddy、Qoder 与 Qoder CN 各一个工具回合');
     assert.equal(tool.ordinary.real, 88, '没用本工具的普通对话不计数');
     assert.equal(tool.totalReal, 198, '工具相关 = 后台 33 + 回填 110 + 工具回合 55');
     assert.equal(tool.background.credits, 0);
-    assert.ok(Math.abs(tool.turns.credits - 3) < 1e-9, `Qoder 工具回合 credits 应为 3，实际 ${tool.turns.credits}`);
-    assert.ok(Math.abs(tool.ordinary.credits - 0.5) < 1e-9, '普通对话的 credits 不进工具相关');
-    assert.ok(Math.abs(tool.totalCredits - 3) < 1e-9);
+    assert.ok(Math.abs(tool.turns.credits - 4) < 1e-9, `两个 Qoder 宿主各 1 credits 工具回合，共 4，实际 ${tool.turns.credits}`);
+    assert.ok(Math.abs(tool.ordinary.credits - 0.75) < 1e-9, '普通对话的 credits 不进工具相关');
+    assert.ok(Math.abs(tool.totalCredits - 6) < 1e-9, `工具 credits 应为回填 2 + 工具回合 4，实际 ${tool.totalCredits}`);
 
     const w = r.sources.find((s) => s.id === 'workbuddy');
     assert.deepEqual([w.toolReal, w.backgroundReal, w.injectionReal, w.turnReal, w.ordinaryReal], [198, 33, 110, 55, 88]);
     const q = r.sources.find((s) => s.id === 'qoder');
     assert.ok(Math.abs(q.toolCredits - 3) < 1e-9, 'Qoder 工具相关 credits 只算工具回合');
+    const cn = r.sources.find((s) => s.id === 'qoder-cn');
+    assert.deepEqual([cn.toolCredits, cn.injectionReal, cn.ordinaryReal], [3, 0, 0], 'Qoder CN 工具 credits 含回填 2 与工具回合 1，不并入 Qoder');
+    assert.equal(r.injections.recent.find((x) => x.session === 'cn-tool').credits, 2, 'Qoder CN 注入调用不再未匹配');
 
     const wt = r.sessions.find((s) => s.id === 'w-tool');
     assert.deepEqual([wt.toolReal, wt.toolTurns, wt.toolCalls], [165, 1, 1], '会话级工具用量 = 回填 + 工具回合');
@@ -4510,7 +5364,7 @@ test('工具归因：后台整段、回填后首个调用、工具回合分开�
     assert.equal(text.status, 0, text.stderr);
     assert.match(text.stdout, /工具相关真实 198 tok · 后台 33 · 回填 110 · 工具回合 55 · 普通对话 88（不计）/);
   } finally {
-    for (const [k, v] of [['CONVLEDGER_USAGE_HOME', saved.home], ['CONVLEDGER_OPENCODE_DB', saved.db], ['CONVLEDGER_CODEX_SRC', saved.codex]]) {
+    for (const [k, v] of [['CONVLEDGER_USAGE_HOME', saved.home], ['CONVLEDGER_OPENCODE_DB', saved.db], ['CONVLEDGER_CODEX_SRC', saved.codex], ['QODER_CN_CONFIG_DIR', saved.cn]]) {
       if (v == null) delete process.env[k]; else process.env[k] = v;
     }
     fs.rmSync(base, { recursive: true, force: true });
@@ -4695,7 +5549,8 @@ test('项目任务：done 必须被验收撑住，范围/取消/建议分开算�
   st.tasks.push(task('PT004', { status: 'cancelled', cancelledBy: '用户取消' }));
   const c = counts(st);
   assert.equal(c.project.inScope, 2, '模型建议与取消都不在分母里');
-  assert.equal(c.scopeUnknown, 1);
+  assert.equal(c.scopeUnknown, 0);
+  assert.deepEqual(c.scopeCounts, { 'in-scope': 2, suggested: 1, cancelled: 1, unknown: 0, completionRate: 50 });
   // 建议任务做完也不许进分子：以前 done 落进 else-if，一条建议任务能顶出「完成 49 / 纳入范围 48」
   const sug = st.tasks.find((x) => x.id === 'PT002');
   sug.status = 'done'; sug.result = '建议任务做完了';
@@ -4714,6 +5569,120 @@ test('项目任务：done 必须被验收撑住，范围/取消/建议分开算�
   const v = projectView(st);
   assert.equal(v.tasks.length, 4);
   assert.equal(v.tasks.find((t) => t.id === 'PT001').status, 'done');
+});
+
+test('D1.5：缺失范围归未知，建议/取消/未知不污染完成率与下一步', () => {
+  const st = createState('p-d15-scope');
+  st.milestones.push({ id: 'PM001', short: '范围', title: '范围', goal: '', scopeBasis: { kind: 'approved-plan' } });
+  const task = (id, extra = {}) => ({ id, milestoneId: 'PM001', short: id, title: id, status: 'active', dependsOn: [], acceptance: [], evidence: [], nextAction: '执行', ...extra });
+  st.tasks = [
+    task('PT001', { scopeBasis: { kind: 'approved-plan' }, status: 'done', acceptance: [{ id: 'A1', condition: '通过', kind: 'test', result: 'pass', evidence: [{ ref: 'test' }] }] }),
+    task('PT002', { scopeBasis: { kind: 'user-request' }, scope: 'suggested' }),
+    task('PT003', { status: 'cancelled', cancelledBy: '用户取消' }),
+    task('PT004', { scopeBasis: null }),
+    task('PT005', { scopeBasis: { kind: 'approved-plan' }, status: 'planned', dependsOn: ['PT002'] }),
+  ];
+  const view = projectView(st);
+  assert.deepEqual(view.scopeCounts, { 'in-scope': 2, suggested: 1, cancelled: 1, unknown: 1, completionRate: 50 });
+  assert.equal(view.tasks.find((t) => t.id === 'PT004').scope, 'unknown');
+  const f = projectContextFixture('d15-scope-next');
+  try {
+    f.state.tasks = st.tasks;
+    writeState(f.root, f.key, f.state);
+    const context = buildProjectContext({ root: f.root, project: f.project });
+    assert.equal(context.counts.done, 1);
+    assert.equal(context.counts.inScope, 2);
+    assert.deepEqual(context.plan.scopeCounts, view.scopeCounts);
+    assert.equal(context.plan.next.taskId, 'PT005', '未知任务不能抢下一步，范围外依赖也不能卡住承诺任务');
+    assert.equal(context.plan.outOfScope.length, 1);
+  } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('项目读模型：字段状态、建议计数与 CLI 投影同源，来源可回读', () => {
+  const base = fixture('project-read-contract');
+  const root = `${base}/store`, repo = `${base}/repo`;
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  const sid = 'contractsession0001';
+  const file = `${base}/${sid}.jsonl`;
+  fs.writeFileSync(file, synthLines(sid, 2, repo));
+  writeStore(root, build(file, { storeRoot: root }));
+  const key = projectKey(repo), state = createState(key);
+  state.milestones.push({ id: 'PM001', short: '读模型', title: '读模型', goal: '三端一致', scopeBasis: { kind: 'approved-plan' } });
+  const task = (id, extra = {}) => ({
+    id, revision: 1, milestoneId: 'PM001', dependsOn: [], scopeBasis: { kind: 'user-request', ref: '请求' },
+    short: id, title: id, goal: '', status: 'active', result: null, remaining: null, blocker: null,
+    acceptance: [], evidence: [], actor: null, sourceSessions: [sid], occurredAt: null, recordedAt: null, ...extra,
+  });
+  state.tasks.push(task('PT001', {
+    acceptance: [{ id: 'A1', condition: '契约通过', required: true, kind: 'test', result: 'fail', evidence: [{ session: sid, line: 7, note: '回源行' }] }],
+  }));
+  state.tasks.push(task('PT002', { scopeBasis: { kind: 'model-suggestion' } }));
+  state.tasks.push(task('PT003', { status: 'cancelled', cancelledBy: '用户取消' }));
+  state.tasks.push(task('PT004', { status: 'done', acceptance: [{ id: 'A1', condition: '已失效', required: true, kind: 'test', result: 'pass', stale: true, evidence: [{ session: sid, line: 8 }] }] }));
+  state.tasks.push(task('PT005', { status: 'done', scopeBasis: { kind: 'model-suggestion' }, acceptance: [{ id: 'A1', condition: '建议完成', required: true, kind: 'test', result: 'pass', evidence: [{ session: sid, line: 9 }] }] }));
+  writeState(root, key, state);
+  const view = projectView(readState(root, key).state), first = view.tasks.find((t) => t.id === 'PT001');
+  assert.equal(first.fieldStates.actor, 'unknown');
+  assert.equal(first.fieldStates.nextAction, 'missing');
+  assert.equal(first.fieldStates.goal, 'missing');
+  assert.equal(first.acceptance[0].fieldStates.verifier, 'missing');
+  assert.equal(first.acceptance[0].fieldStates.targetVersion, 'missing');
+  assert.equal(first.acceptance[0].fieldStates.waiver, 'missing');
+  assert.deepEqual(first.acceptance[0].evidence, [{ session: sid, line: 7, note: '回源行' }]);
+  assert.equal(first.focus.field, 'nextAction');
+  assert.equal(view.tasks.find((t) => t.id === 'PT004').statusReason, 'acceptance-stale:A1');
+  assert.equal(view.tasks.find((t) => t.id === 'PT004').focus.field, 'nextAction', '验收失效后退回 unknown，焦点不能仍指向 done 的结果');
+  assert.deepEqual(view.counts.project, { inScope: 2, done: 0, active: 1, blocked: 0, awaiting: 0, unknown: 1, planned: 0, cancelled: 1 });
+  assert.deepEqual(view.counts.milestones[0], { id: 'PM001', inScope: 2, done: 0, active: 1, blocked: 0, awaiting: 0, unknown: 1, planned: 0, cancelled: 1 });
+  const cli = (args) => execFileSync(process.execPath, ['src/cli.mjs', ...args, '--store', root], { cwd: tools, encoding: 'utf8', maxBuffer: BIG_BUF });
+  assert.deepEqual(JSON.parse(cli(['progress', '--project', key, '--json'])), JSON.parse(JSON.stringify(view)));
+  const detail = cli(['progress', '--project', key, '--task', 'PT001']);
+  assert.match(detail, /下一步：缺失/);
+  assert.match(detail, /执行者：未知/);
+  assert.match(detail, /A1 fail/);
+  assert.match(detail, /核验 缺失/);
+  assert.match(detail, /目标 缺失/);
+  assert.match(detail, /convledger lines 7-7 --session contractsession0001/);
+
+  const sourceKey = 'p-123456789abc';
+  fs.mkdirSync(path.dirname(stateFile(root, sourceKey)), { recursive: true });
+  fs.writeFileSync(`${repo}/RULES.md`, '# 规则\n\n## 3. 先计划\n\n先出计划。\n');
+  const sourceContext = {
+    schema: 'convledger-project-context/1', mode: 'full', project: { key: sourceKey, root: repo, repo },
+    revision: 0, full: '# 项目上下文\n', validation: { ok: true },
+    sources: [{ id: 'D1', kind: 'doc', file: 'RULES.md', heading: '3. 先计划', hash: sha(fs.readFileSync(`${repo}/RULES.md`, 'utf8')), anchor: 'doc:RULES.md#3. 先计划' }, { id: 'X1', kind: 'mistake', anchor: 'project:P:mistake:M1' }],
+  };
+  writeProjectContextCache(root, sourceKey, sourceContext);
+  const source = readProjectSource(root, sourceKey, 'D1');
+  assert.equal(source.status, 200);
+  assert.match(source.text, /先出计划/);
+  assert.equal(readProjectSource(root, sourceKey, 'X1').status, 302, '非文档来源要直接跳到对应详情');
+  assert.equal(readProjectSource(root, sourceKey, 'X1').location, '/app?view=mistakes');
+  fs.appendFileSync(`${repo}/RULES.md`, '变化\n');
+  assert.equal(readProjectSource(root, sourceKey, 'D1').status, 409, '文档变化后不能把旧哈希当当前正文');
+  sourceContext.sources[0].file = '../outside.md';
+  writeProjectContextCache(root, sourceKey, sourceContext);
+  assert.equal(readProjectSource(root, sourceKey, 'D1').status, 400, '来源路径不能越出仓库');
+  assert.equal(readProjectSource(root, sourceKey, 'D9').status, 404);
+
+  const html = projectPageHtml(view, { key, name: '契约', context: { ...sourceContext, coverage: [{ id: 'where', question: '做到哪', status: 'ready', sources: ['D1', `P:PT001@r${view.revision}`] }] } });
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.doesNotThrow(() => new Function(scripts.at(-1)[1]));
+  assert.match(scripts.at(-1)[1], /function evidenceLink/);
+  assert.match(scripts.at(-1)[1], /\/source\//);
+  assert.match(scripts.at(-1)[1], /Number\.isFinite\(c\[key\]\)/);
+  assert.match(scripts.at(-1)[1], /row\.sources \|\| \[\]/);
+  assert.match(scripts.at(-1)[1], /当前唯一下一步/, '计划建议与任务单选要在页面分开');
+  assert.match(scripts.at(-1)[1], /范围外建议（不参与单选）/, '模型建议不能冒充当前下一步');
+  for (const state of ['ready', 'partial', 'missing', 'conflicting', 'stale', 'unknown']) {
+    assert.match(html, new RegExp(`\\.state-${state}`), `coverage 缺少 ${state} 展示`);
+  }
+  const hub = fs.readFileSync(new URL('../web/hub.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(hub, /c\.done \|\| 0|c\.inScope \|\| 0/, '项目卡缺失计数不能补成 0');
+  assert.match(hub, /Number\.isFinite\(c\[k\]\)/, '项目卡要区分已知计数与未知');
+  assert.match(hub, /状态读取失败/, '坏状态不能从项目清单静默消失');
+  fs.rmSync(base, { recursive: true, force: true });
 });
 
 test('批次提交：同批重放不重复，异文/过期基准拒绝，崩在写盘前不落盘（L2.2–2.3 / A06 A11 A12）', () => {
@@ -4893,6 +5862,8 @@ test('收尾检查：有未分析素材且本轮有人类消息才提示，同�
   const store = `${base}/store`;
   fs.mkdirSync(`${store}/${SID}`, { recursive: true });
   fs.writeFileSync(`${store}/${SID}/ledger.json`, JSON.stringify({ sessionId: SID, runner: 'qoder', cwd, sourceFile: src }));
+  // 零前台是默认档位：本用例测派活机制，显式打开前台。
+  fs.writeFileSync(`${store}/prefs.json`, JSON.stringify({ schema: 'convledger-prefs/1', foreground: 'on' }, null, 1));
 
   const key = projectKey(cwd);
   const st = createState(key);
@@ -4990,7 +5961,7 @@ test('收尾 every5：3 个真人回合先等，6 个才放行（与缺块补账
     fs.mkdirSync(`${store}/${sid}`, { recursive: true });
     fs.writeFileSync(`${store}/${sid}/ledger.json`, JSON.stringify({ sessionId: sid, runner: 'qoder', cwd, sourceFile: src }));
     fs.writeFileSync(`${store}/prefs.json`, JSON.stringify({
-      schema: 'convledger-prefs/1', summaryCadence: 'every5', closeoutCadence: 'every5',
+      schema: 'convledger-prefs/1', summaryCadence: 'every5', closeoutCadence: 'every5', foreground: 'on',
     }, null, 1));
     const logFile = `${s.base}/log.jsonl`;
     const r = spawnSync(process.execPath, ['hooks/ledger-brief.mjs'], {
@@ -5150,7 +6121,7 @@ test('断开 Skill：父级是共享目录链接时拒绝穿透（单源技能�
   const r = spawnSync(process.execPath, [`${tools}/skill/install.mjs`, '--client', 'codex', '--remove'], {
     cwd: tools, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, CODEX_HOME: codex },
   });
-  assert.equal(r.status, 0, `接入器应正常退出：${r.stderr || r.stdout}`);
+  assert.equal(r.status, 1, `拒绝删除必须让断开操作失败：${r.stderr || r.stdout}`);
   assert.match(String(r.stdout || ''), /不动|共享/, '回执要说明为什么不动');
   assert.ok(fs.existsSync(path.join(pool, 'convledger', 'SKILL.md')), '共享真本必须原样保留');
   assert.equal(fs.readFileSync(path.join(pool, 'convledger', 'SKILL.md'), 'utf8'), '共享真本，不许删');
@@ -5197,6 +6168,356 @@ test('块名不吃 hook 注入文本：压缩提示不能冒充「这一块里�
   const { steps } = stepsOf(nodes, asks, [], []);
   assert.equal(steps.length, 1, '两段同一块');
   assert.equal(steps[0].say, '把这个按钮改大一点', '块名要跳过注入文本，取真正的人话——否则压缩后注入回新上下文的就是一句工具自己的提示');
+});
+
+test('零前台是默认档位：当前对话不再被补账 / 收尾 / 画像占用', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convledger-fg-'));
+  try {
+    assert.equal(readPrefs(dir).foreground, 'off', '默认必须是零前台——没接模型后端时不再派给当前对话');
+    assert.equal(FOREGROUND_MODES[0], 'off', '档位列表第一项是零前台，下拉 / 文档的默认落点才对');
+    assert.equal(resolvePrefs(dir, { runner: 'qoder', sessionId: 'S1' }).foreground, 'off', '没写过就是零前台');
+    writePrefs(dir, { foreground: 'on' });
+    assert.equal(resolvePrefs(dir, { runner: 'qoder', sessionId: 'S1' }).foreground, 'on', '机器级打开要生效（老路可回退）');
+    writeSessionPrefs(dir, 'S1', { foreground: 'off' });
+    const s = resolvePrefs(dir, { runner: 'qoder', sessionId: 'S1' });
+    assert.equal(s.foreground, 'off', '会话级覆盖优先于机器级');
+    assert.equal(s.sources.foreground, 'session', '来源要标成会话级');
+    writePrefs(dir, { host: { qoder: { foreground: 'on' } } });
+    assert.equal(resolvePrefs(dir, { runner: 'qoder', sessionId: 'S2' }).foreground, 'on', 'Agent 级也能单独打开');
+    assert.throws(() => writePrefs(dir, { foreground: 'yes' }), /foreground/, '非法值要报错');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('前台补账档位：按 Agent 单独设 bookkeeper，三层读写与来源都对', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convledger-fg-bk-'));
+  try {
+    assert.ok(FOREGROUND_MODES.includes('bookkeeper'), '档位表要有前台补账');
+    assert.equal(FOREGROUND_LABELS.bookkeeper, '前台补账', '文案要能直接给下拉用');
+    // 按 Agent 单独设：opencode 是补账 worker，codex 仍零前台。
+    writePrefs(dir, { host: { opencode: { foreground: 'bookkeeper' } } });
+    const a = resolvePrefs(dir, { runner: 'opencode', sessionId: 'S1' });
+    assert.equal(a.foreground, 'bookkeeper', 'Agent 级要能设成前台补账');
+    assert.equal(a.sources.foreground, 'host', '来源标 Agent 级');
+    const b = resolvePrefs(dir, { runner: 'codex', sessionId: 'S2' });
+    assert.equal(b.foreground, 'off', '没设的那家仍是零前台');
+    // 会话级覆盖：把某一段单独改回零前台。
+    writeSessionPrefs(dir, 'S1', { foreground: 'off' });
+    assert.equal(resolvePrefs(dir, { runner: 'opencode', sessionId: 'S1' }).foreground, 'off', '会话级能把补账档位改回零前台');
+    // 机器级也能设；非法值仍报错。
+    writePrefs(dir, { foreground: 'bookkeeper' });
+    assert.equal(resolvePrefs(dir, { runner: 'codex', sessionId: 'S3' }).foreground, 'bookkeeper', '机器级也能设成前台补账');
+    assert.throws(() => writeSessionPrefs(dir, 'S2', { foreground: 'bk' }), /foreground/, '会话级非法值要报错');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('前台补账全机唯一：设第二家自动顶掉第一家，读侧兜底脏文件', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convledger-fg-excl-'));
+  try {
+    // 纯函数：抢占式，winner 留下其余退 off；不指定的按末位保留。
+    const two = { a: { foreground: 'bookkeeper' }, b: { foreground: 'bookkeeper' }, c: { foreground: 'on' } };
+    const picked = enforceSingleBookkeeper(two, 'a');
+    assert.equal(picked.hosts.a.foreground, 'bookkeeper');
+    assert.equal(picked.hosts.b.foreground, 'off', '被顶掉的那家退回零前台');
+    assert.equal(picked.hosts.c.foreground, 'on', '不相关的档位不动');
+    assert.deepEqual(picked.demoted, ['b']);
+    assert.equal(enforceSingleBookkeeper(two).hosts.b.foreground, 'bookkeeper', '没指定 winner 按末位留');
+
+    // 写侧：先后设两家，第二家赢，info 回执告诉 CLI/UI 顶掉了谁。
+    const info = {};
+    writePrefs(dir, { host: { opencode: { foreground: 'bookkeeper' } } });
+    writePrefs(dir, { host: { codex: { foreground: 'bookkeeper' } } }, info);
+    assert.deepEqual(info.demoted, ['opencode'], '回执要有被顶掉的宿主');
+    assert.deepEqual(bookkeeperHosts(readPrefs(dir)), ['codex'], '落盘只剩一家补账工');
+    assert.equal(resolvePrefs(dir, { runner: 'opencode' }).foreground, 'off', '第一家解析回零前台');
+    assert.equal(resolvePrefs(dir, { runner: 'codex' }).foreground, 'bookkeeper', '第二家生效');
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, 'prefs.json'), 'utf8'));
+    assert.equal(raw.demoted, undefined, '回执字段不能写进 prefs.json');
+
+    // 会话级覆盖不产生新的额度主体：设置页的会话下拉改回 off 不受影响。
+    writeSessionPrefs(dir, 'S1', { foreground: 'off' });
+    assert.equal(resolvePrefs(dir, { runner: 'codex', sessionId: 'S1' }).foreground, 'off');
+
+    // 读侧兜底：手工写脏文件（三家 bookkeeper），readPrefs 归一到一家，派活/面板同口径。
+    fs.writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({
+      schema: 'convledger-prefs/1', foreground: 'off',
+      hosts: { a: { foreground: 'bookkeeper' }, b: { foreground: 'bookkeeper' }, c: { foreground: 'bookkeeper' } },
+    }));
+    assert.deepEqual(bookkeeperHosts(readPrefs(dir)), ['c'], '脏文件读侧归一到末位一家');
+    assert.equal(readPrefs(dir).hosts.a.foreground, 'off', '其余在内存里归零');
+    // 机器级 bookkeeper 不指定额度主体，不算补账工（与 bookkeeperHosts 口径一致）。
+    fs.writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({ schema: 'convledger-prefs/1', foreground: 'bookkeeper', hosts: {} }));
+    assert.deepEqual(bookkeeperHosts(readPrefs(dir)), [], '机器级不算补账工');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('前台补账发现：只挑当前活跃、有欠项、非自己、非内部 worker 的会话', () => {
+  const base = fixture('bk-targets');
+  const store = `${base}/store`;
+  fs.mkdirSync(store, { recursive: true });
+  const src = `${base}/live.jsonl`;
+  fs.copyFileSync(FILE, src);
+  const now = new Date();
+  fs.utimesSync(src, now, now);
+  const SELF = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const OTHER = 'bbbbbbbb-0000-4000-8000-000000000002';
+  const IDLE = 'cccccccc-0000-4000-8000-000000000003';
+  const INTERNAL = 'dddddddd-0000-4000-8000-000000000004';
+  const BK = 'eeeeeeee-0000-4000-8000-000000000005';
+  const mk = (sid, source) => {
+    const b = structuredClone(built);
+    b.sessionId = sid;
+    b.ledger.sessionId = sid;
+    b.ledger.sourceFile = source;
+    b.ledger.cwd = 'D:/fixture/proj';
+    return writeStore(store, b);
+  };
+  mk(SELF, src);
+  const otherDir = mk(OTHER, src);
+  const idleSrc = `${base}/idle.jsonl`;
+  fs.copyFileSync(FILE, idleSrc);
+  const old = new Date(Date.now() - 40 * 60000);
+  fs.utimesSync(idleSrc, old, old);
+  mk(IDLE, idleSrc);
+  mk(INTERNAL, src);
+  const bkDir = mk(BK, src);
+  // 内部 worker 登记表 + 另一台补账 worker：两者都不能成为目标
+  fs.writeFileSync(`${store}/internal-sessions.json`, JSON.stringify({ sids: { [INTERNAL]: { at: new Date().toISOString() } } }));
+  fs.writeFileSync(`${bkDir}/session-prefs.json`, JSON.stringify({ schema: 'convledger-session-prefs/1', foreground: 'bookkeeper' }));
+  // 目标会话有欠项（删掉综述表＝所有块缺综述）
+  fs.rmSync(`${otherDir}/summaries.json`, { force: true });
+  try {
+    const targets = bookkeeperTargets({ storeRoot: store, selfSid: SELF, now: Date.now() });
+    assert.deepEqual(targets.map((t) => t.sid), [OTHER], '只挑活跃、有欠项、非自己、非内部、非另一个 bookkeeper 的会话');
+    assert.ok(targets[0].items.length, '目标要带欠项清单');
+    assert.ok(targets[0].sid8 === OTHER.slice(0, 8), '给 agent 的短 id 要能对上会话');
+    const fp = bookkeeperFingerprint(targets);
+    assert.equal(fp, bookkeeperFingerprint(bookkeeperTargets({ storeRoot: store, selfSid: SELF })), '欠项没变指纹就稳定');
+    const brief = bookkeeperBrief({ targets, storeRoot: store });
+    assert.match(brief, /前台补账/, '提示要声明这是补账 worker 支路');
+    assert.match(brief, /宿主自己的对话额度/, '明确不读 llm.json、用宿主额度');
+    assert.match(brief, new RegExp(`--session ${OTHER.slice(0, 8)}`), '命令要带目标会话前缀');
+    assert.match(brief, /digest --block/, '补账要按批取素材');
+    assert.match(brief, /summarise --put /, '综述落盘给出可直接复制的 JSON 路径命令');
+    assert.match(brief, /不读源码、不搜目录/, '指令要禁止模型去翻工具实现（真机曾因此烧掉 40+ 次工具调用）');
+    assert.match(brief, /"blocks":\[\{"i":/, '指令要给出五格字段名与形状，不让模型猜');
+    assert.doesNotMatch(brief, /画像：/, '记忆/画像不是本轮任务，不许塞进补账指令');
+    assert.match(brief, /sync --prepare --project/, '收尾要给 prepare/put 命令');
+    assert.match(brief, /sync --put /, '同步提交同样给落盘路径，不用 stdin 猜写法');
+    assert.match(brief, /--store /, '多 store 场景要带 --store，不写错账本');
+    assert.doesNotMatch(brief, /convledger closeout --auto/, '前台补账不写执行 closeout --auto 的命令（只声明不走它）');
+    assert.doesNotMatch(brief, /dispatchFor|交给后台工作会话|用 \w+ 工具开一个/, '前台补账不写派活指令（不另开子代理/后台会话）');
+    // 补完综述后欠项消失，指纹必须跟着变，否则 worker 会对同一批反复派
+    const v = readView(otherDir);
+    const rows = {};
+    for (const b of v.steps) rows[String(b.i)] = { hash: blockHash(b, v.nodes), short: '短题', title: '一句有效综述', said: '一句要求', answered: '一句回复', done: '一句产物' };
+    writeSummaries(otherDir, { blocks: rows, tasks: {} });
+    const after = bookkeeperTargets({ storeRoot: store, selfSid: SELF });
+    assert.notEqual(bookkeeperFingerprint(after), fp, '欠项清掉后指纹要变，下一轮不再派这一批');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('Stop 前台补账派活：任意会话 Stop 都派给补账工，目标是当前这段，不占本轮输出', () => {
+  const base = fixture('bk-dispatch');
+  const src = `${base}/self.jsonl`;
+  fs.writeFileSync(src, synthLines('selfsession0001', 8, 'D:/fixture/bk') + '\n');
+  const now = new Date();
+  fs.utimesSync(src, now, now);
+  const store = `${base}/store`;
+  fs.mkdirSync(store, { recursive: true });
+  const SELF = 'selfsession0001';
+  fs.mkdirSync(`${store}/${SELF}`, { recursive: true });
+  fs.writeFileSync(`${store}/${SELF}/ledger.json`, JSON.stringify({ sessionId: SELF, runner: 'workbuddy', sourceFile: src, cwd: 'D:/fixture/bk', segments: [] }));
+  const b = structuredClone(built);
+  b.sessionId = SELF; b.ledger.sessionId = SELF; b.ledger.sourceFile = src; b.ledger.cwd = 'D:/fixture/bk';
+  const selfDir = writeStore(store, b);
+  fs.rmSync(`${selfDir}/summaries.json`, { force: true });   // 制造欠项
+  // 补账工是 opencode；当前这段是 workbuddy（不是补账工）→ 该派它来补当前这段
+  fs.writeFileSync(`${store}/prefs.json`, JSON.stringify({ schema: 'convledger-prefs/1', foreground: 'off', hosts: { opencode: { foreground: 'bookkeeper' } } }, null, 1));
+  const env = { ...process.env, QODER_CONFIG_DIR: `${base}/noqoder`, WORKBUDDY_CONFIG_DIR: base,
+    CONVLEDGER_HOOK_STORE: store, CONVLEDGER_HOOK_LOG: `${base}/log.jsonl`, CONVLEDGER_BK_DRYRUN: '1' };
+  const hook = () => spawnSync(process.execPath, ['hooks/ledger-brief.mjs'], {
+    cwd: tools, encoding: 'utf8', maxBuffer: BIG_BUF, env,
+    input: JSON.stringify({ hook_event_name: 'Stop', session_id: SELF, transcript_path: src, cwd: 'D:/fixture/bk', stop_hook_active: false }),
+  });
+  const actions = () => fs.existsSync(`${base}/log.jsonl`)
+    ? fs.readFileSync(`${base}/log.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  try {
+    const first = hook();
+    assert.equal(first.status, 0, `hook 退出 ${first.status}：${first.stderr}`);
+    // 派活只写补账工队列：不 detached、不占用当前对话，也不起 llm.json 后台循环
+    assert.ok(actions().some((x) => x.action === 'bk-queued' && x.host === 'opencode' && x.target === SELF.slice(0, 8)),
+      '派活要留痕：补账工 opencode、目标是当前这段');
+    assert.ok(!actions().some((x) => x.action === 'bk-spawn'), '命令手册：前台补账不许 detached 拉起宿主 CLI');
+    assert.ok(!actions().some((x) => x.action === 'closeout-spawn'), '前台补账不起 llm.json 后台循环');
+    const queued = JSON.parse(fs.readFileSync(queueFile(store, 'opencode'), 'utf8'));
+    assert.equal(queued.sid, SELF, 'brief 进补账工自己的队列，由前台会话接单');
+    const st = JSON.parse(fs.readFileSync(`${store}/bookkeeper-state.json`, 'utf8'));
+    assert.equal(st.state, 'queued', '状态进入待前台会话接单，面板据此显示');
+    assert.equal(st.host, 'opencode', '补账工是 opencode');
+    assert.equal(st.target, SELF.slice(0, 8), '目标是当前这段活跃会话，不再错误排除');
+    assert.ok(st.fingerprint, '记下指纹供去重');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('前台补账派活器：无补账工不派、暂停中跳过、额度恢复自动续、补账工自己的会话不派', () => {
+  const base = fixture('bk-dispatch-unit');
+  const store = `${base}/store`;
+  fs.mkdirSync(store, { recursive: true });
+  const now = Date.now();
+  const src = `${base}/s.jsonl`;
+  fs.writeFileSync(src, synthLines('sess00000001', 6, 'D:/f'));
+  fs.utimesSync(src, new Date(), new Date());
+  const led = { sessionId: 'sess00000001', runner: 'workbuddy', sourceFile: src, cwd: 'D:/f', segments: [] };
+  fs.mkdirSync(`${store}/sess00000001`, { recursive: true });
+  fs.writeFileSync(`${store}/sess00000001/ledger.json`, JSON.stringify(led));
+  const b = structuredClone(built);
+  b.sessionId = 'sess00000001'; b.ledger.sessionId = 'sess00000001'; b.ledger.sourceFile = src;
+  const d = writeStore(store, b); fs.rmSync(`${d}/summaries.json`, { force: true });
+  const withHost = { hosts: { opencode: { foreground: 'bookkeeper' } } };
+  const noHost = { hosts: {} };
+
+  // 没设补账工 → 不派
+  assert.equal(bookkeeperDispatch({ storeRoot: store, sid: 'sess00000001', runner: 'workbuddy', prefs: noHost, now }).skip, 'bk-no-host');
+  // 补账工是 opencode，但当前会话也是 opencode → 不派自己（防自循环）
+  assert.equal(bookkeeperDispatch({ storeRoot: store, sid: 'sess00000001', runner: 'opencode', prefs: withHost, now }).skip, 'bk-host-session');
+  // 补账工自己的会话列表里，runner=workbuddy → 正常派
+  const ok = bookkeeperDispatch({ storeRoot: store, sid: 'sess00000001', runner: 'workbuddy', prefs: withHost, now });
+  assert.equal(ok.dispatched, true, '活跃欠项会话该派给补账工');
+  assert.equal(ok.host, 'opencode');
+  assert.equal(readBookkeeperState(store).state, 'queued', '派活只入队，等补账工前台会话接单');
+  assert.ok(fs.existsSync(queueFile(store, 'opencode')), '命令手册：brief 落队列，不是 detached 进程');
+  // 同批去重
+  const again = bookkeeperDispatch({ storeRoot: store, sid: 'sess00000001', runner: 'workbuddy', prefs: withHost, now });
+  assert.equal(again.skip, 'bk-already-dispatched', '同批欠项不重复派');
+  // 暂停中跳过；过了冷却期自动放一次
+  setBkState(store, { state: 'paused', pausedAt: new Date(now).toISOString(), reason: '额度不足' });
+  assert.equal(bookkeeperDispatch({ storeRoot: store, sid: 'sess00000001', runner: 'workbuddy', prefs: withHost, now }).skip, 'bk-paused');
+  const laterAt = now + 31 * 60000;
+  fs.utimesSync(src, new Date(laterAt), new Date(laterAt));   // 那段对话仍在活跃，才谈得上续补
+  const later = bookkeeperDispatch({ storeRoot: store, sid: 'sess00000001', runner: 'workbuddy', prefs: withHost, now: laterAt });
+  assert.equal(later.dispatched, true, '冷却期过后自动试着续补，额度恢复不用手动开关');
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+test('前台补账前台会话队列：入队→接单→收口，brief 不 spawn、失败文案可读', () => {
+  const base = fixture('bk-front-queue');
+  const store = `${base}/store`;
+  fs.mkdirSync(store, { recursive: true });
+  writePrefs(store, { host: { opencode: { foreground: 'bookkeeper' } } });
+  const task = { host: 'opencode', sid: 'sess00000009', sid8: 'sess0000', targetRunner: 'workbuddy',
+    brief: '[convledger · 前台补账] 用你自己额度补 sess0000', fingerprint: 'fp', items: 2, at: new Date().toISOString() };
+  try {
+    // 命令手册：不许 headless / 中转代理，只能注入补账工自己的前台会话
+    assert.ok(!fs.existsSync(path.join(tools, 'bin', 'bookkeeper-run.mjs')), 'headless 补账执行器必须删除');
+    const hookSrc = fs.readFileSync(path.join(tools, 'hooks', 'ledger-brief.mjs'), 'utf8');
+    assert.doesNotMatch(hookSrc, /spawn\(process\.execPath, \[runner/, 'hook 不许 detached 拉补账执行器');
+    const pluginSrc = fs.readFileSync(path.join(tools, 'hooks', 'opencode-plugin.js'), 'utf8');
+    assert.match(pluginSrc, /ctx\.session\.prompt\(/, 'OpenCode 插件要把 brief 注入前台会话');
+    assert.doesNotMatch(pluginSrc, /spawn\([^\n]*'run'/, '插件不许 detached 拉起 opencode run');
+    assert.match(pluginSrc, /\['bookkeeper', '--session', sid\]/, '取单要记下接单会话，供收口核对');
+    assert.match(pluginSrc, /bookkeeper-finish/, '队列空时插件要收口，否则 OpenCode 说「本轮结束」状态仍 running');
+    const ocHookSrc = fs.readFileSync(path.join(tools, 'hooks', 'opencode.mjs'), 'utf8');
+    assert.match(ocHookSrc, /st\.workerSid !== sid/, '收口只认接单的那段会话，别人聊天不许误收');
+    // 入队 → 前台会话接单 → 状态 running
+    enqueueBookkeeperTask(store, task);
+    assert.ok(fs.existsSync(queueFile(store, 'opencode')), '派活只落队列');
+    const taken = takeBookkeeperTask(store, 'opencode');
+    assert.equal(taken.brief, task.brief);
+    assert.ok(!fs.existsSync(queueFile(store, 'opencode')), '取走即删，防同一 brief 被重复注入');
+    markBookkeeperRunning(store, 'opencode', taken, 'ses_worker_1');
+    assert.equal(readBookkeeperState(store).state, 'running');
+    assert.equal(readBookkeeperState(store).workerSid, 'ses_worker_1', '接单会话要记下来，收口才认得出是谁');
+    assert.equal(bookkeeperView(store).short, '正在补 workbuddy · 2 项');
+    // 真机报错映射成短句，完整原文仍可悬浮看
+    setBkState(store, { state: 'failed', reason: '补账运行失败：\u001b[91mError: Free usage limit reached\u001b[0m' });
+    assert.equal(bookkeeperView(store).short, '补账失败 · OpenCode 免费额度已用完');
+    assert.match(bookkeeperView(store).title, /Free usage limit reached/, '完整原文留 title');
+    setBkState(store, { state: 'paused', reason: '额度不足，补账已自动暂停' });
+    assert.equal(bookkeeperView(store).short, '补账暂停 · 额度不足');
+    // 前台会话 Stop 收口：running → idle，计数加一，指纹留给补后复查
+    setBkState(store, { state: 'running', host: 'opencode', targetSid: task.sid, targetRunner: 'workbuddy', fingerprint: 'fp', done: 2 });
+    const f = finishBookkeeperRound(store);
+    const st = readBookkeeperState(store);
+    assert.equal(st.state, 'idle');
+    assert.equal(st.done, 3);
+    assert.equal(st.fingerprint, 'fp');
+    assert.ok(f.skip, '目标账本不存在时复查如实跳过，不影响收口');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('常驻补账会话：登记复用/钉住/清除，定时器主动取单不用用户先发消息', () => {
+  const base = fixture('bk-resident-worker');
+  const store = `${base}/store`;
+  fs.mkdirSync(store, { recursive: true });
+  try {
+    // 静默认证：插件定时器主动注入，仍是 OpenCode 自己的前台会话（命令手册 不许 headless）
+    const pluginSrc = fs.readFileSync(path.join(tools, 'hooks', 'opencode-plugin.js'), 'utf8');
+    assert.match(pluginSrc, /setInterval\(\(\) => \{ void pollBookkeeper\(\)/, '插件要起定时器主动轮询补账队列');
+    assert.match(pluginSrc, /ctx\.session\.prompt\(\{ sessionID: worker, text: bk, delivery: 'queue' \}\)/, '定时器走 ctx.session.prompt 注入常驻会话');
+    assert.match(pluginSrc, /\['pump', '--session', worker\]/, '定时器取单走 pump，不在事件里干等用户消息');
+    assert.match(pluginSrc, /claimResident\(\)/, '多实例建常驻会话要抢锁，只建一段');
+    assert.doesNotMatch(pluginSrc, /spawn\([^\n]*'run'/, '不许 headless 拉起 opencode run');
+    const ocHookSrc = fs.readFileSync(path.join(tools, 'hooks', 'opencode.mjs'), 'utf8');
+    assert.match(ocHookSrc, /export function pumpForOpencode/, 'CLI 要有主动取单的泵');
+    assert.match(ocHookSrc, /export function bookkeeperWorkerCommand/, 'CLI 要有常驻会话登记命令');
+    assert.match(ocHookSrc, /export function abortBookkeeperForOpencode/, '注入失败要有兜底收口，别卡 running');
+
+    // 原子取单：一份 brief 只能被取一次（多插件实例同时轮询不重复烧额度）
+    const p = queueFile(store, 'opencode');
+    enqueueBookkeeperTask(store, { host: 'opencode', brief: 'ONE', at: new Date().toISOString() });
+    const a = takeBookkeeperTask(store, 'opencode');
+    const b = takeBookkeeperTask(store, 'opencode');
+    assert.equal(a?.brief, 'ONE');
+    assert.equal(b, null, '同一份 brief 第二次取已空');
+    assert.ok(!fs.existsSync(p), '取走即删（rename 原子版）');
+
+    // 常驻会话登记：自动登记可覆盖；pinned 不许被自动登记顶掉；clear 后归零
+    assert.equal(readBookkeeperWorker(store).sid, null);
+    writeBookkeeperWorker(store, { sid: 'ses_auto_1', mode: 'auto' });
+    assert.equal(readBookkeeperWorker(store).sid, 'ses_auto_1');
+    writeBookkeeperWorker(store, { sid: 'ses_auto_2', mode: 'auto' });
+    assert.equal(readBookkeeperWorker(store).sid, 'ses_auto_2', '自动登记可换会话');
+    writeBookkeeperWorker(store, { sid: 'ses_pinned', mode: 'pinned' });
+    writeBookkeeperWorker(store, { sid: 'ses_auto_3', mode: 'auto' });
+    assert.equal(readBookkeeperWorker(store).sid, 'ses_pinned', '用户钉住的常驻会话不被自动登记覆盖');
+    clearBookkeeperWorker(store);
+    assert.equal(readBookkeeperWorker(store).sid, null, '清除后下次可重建');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('补后复查 B1：欠项变了派下一批，指纹没变去重，连续空转有上限', () => {
+  const base = fixture('bk-followup');
+  const store = `${base}/store`;
+  fs.mkdirSync(store, { recursive: true });
+  const sid = 'sess00000002';
+  const src = `${base}/s.jsonl`;
+  fs.writeFileSync(src, synthLines(sid, 6, 'D:/f'));
+  fs.utimesSync(src, new Date(), new Date());
+  fs.mkdirSync(`${store}/${sid}`, { recursive: true });
+  fs.writeFileSync(`${store}/${sid}/ledger.json`, JSON.stringify({
+    sessionId: sid, runner: 'workbuddy', sourceFile: src, cwd: 'D:/f', segments: [],
+  }));
+  const b = structuredClone(built);
+  b.sessionId = sid; b.ledger.sessionId = sid; b.ledger.sourceFile = src;
+  const d = writeStore(store, b); fs.rmSync(`${d}/summaries.json`, { force: true });
+  writePrefs(store, { host: { opencode: { foreground: 'bookkeeper' } } });
+  try {
+    setBkState(store, { state: 'idle', host: 'opencode', targetSid: sid, fingerprint: 'stale' });
+    const f = bookkeeperFollowup({ storeRoot: store, targetSid: sid, cur: { chain: 0 } });
+    assert.equal(f.remaining > 0, true, '复查要真的读欠项，不是凭上一轮返回码');
+    assert.equal(f.d?.dispatched, true, '欠项指纹变了就派下一批');
+    const fp = f.d.fingerprint;
+    assert.equal(readBookkeeperState(store).targetSid, sid, '目标全 ID 要落状态，供下一轮复查定位账本');
+
+    setBkState(store, { state: 'idle', host: 'opencode', targetSid: sid, fingerprint: fp });
+    const same = bookkeeperFollowup({ storeRoot: store, targetSid: sid, cur: { chain: 1 } });
+    assert.equal(same.d?.skip, 'bk-already-dispatched', '补完没清掉欠项时不重复烧额度');
+
+    const capped = bookkeeperFollowup({ storeRoot: store, targetSid: sid, cur: { chain: 6 } });
+    assert.equal(capped.skip, 'bk-followup-cap', '连续几轮空转要停手，不能无限派');
+    assert.match(fs.readFileSync(path.join(tools, 'hooks', 'ledger-brief.mjs'), 'utf8'), /takeBookkeeperBrief\(/,
+      '补账工自己的前台会话要从队列接单，不再 detach 执行器');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
 test('新接入默认不建历史：后台档位是「关」，setup 只建当前这一段', () => {
@@ -5255,9 +6576,9 @@ test('协作画像随 brief 注入：按维度去重，只挑「怎么配合他�
   fs.writeFileSync(path.join(userDir, 'memories.json'), JSON.stringify({
     schema: MEMORIES_SCHEMA, scope: 'user', revision: 1, appliedOperations: [], history: [],
     entries: [
-      { id: 'U01', class: '画像', topic: 'a', text: '验收看真跑通，只有外形能点不算做完。', dimension: '验收' },
-      { id: 'U02', class: '画像', topic: 'b', text: '附件与导出不许落在库根。', dimension: '边界' },
-      { id: 'U03', class: '画像', topic: 'c', text: '第二条验收类不该顶掉别的维度。', dimension: '验收' },
+      { id: 'U01', class: '画像', topic: 'a', text: '验收看真跑通，只有外形能点不算做完。', dimension: '验收', evidence: [{ sid: 'legacy', rid: 'R01' }] },
+      { id: 'U02', class: '画像', topic: 'b', text: '附件与导出不许落在库根。', dimension: '边界', evidence: [{ sid: 'legacy', rid: 'R01' }] },
+      { id: 'U03', class: '画像', topic: 'c', text: '第二条验收类不该顶掉别的维度。', dimension: '验收', evidence: [{ sid: 'legacy', rid: 'R01' }] },
     ],
   }));
 
@@ -5288,18 +6609,31 @@ test('协作画像按当前任务选相关条目，验收/边界/反馈不丢', 
     { id: 'U06', class: '画像', dimension: '目标', text: '文档要写清迁移步骤。', scenes: ['docs'], at: '2026-11-01' },
     { id: 'U07', class: '画像', dimension: '偏好', text: '海报只用本地字体。', scenes: ['graphic'], at: '2026-11-01' },
     { id: 'U08', class: '画像', dimension: '规则', text: '海报先出黑白稿再上色。', scenes: ['graphic'], at: '2026-11-01' },
-  ];
+  ].map((e) => ({ ...e, evidence: [{ sid: 'legacy', rid: 'R01' }] }));
   fs.writeFileSync(path.join(userDir, 'memories.json'), JSON.stringify({
     schema: MEMORIES_SCHEMA, scope: 'user', revision: 1, appliedOperations: [], history: [], entries: userEntries,
   }));
-  const projDir = path.join(base, 'projects', 'p-task');
+  const projectDirKey = projectKey(path.join(base, 'workspace'));
+  const sid = 'collabtask00001';
+  const hash = 'abcdef123456';
+  const memberDir = path.join(root, sid);
+  fs.mkdirSync(memberDir, { recursive: true });
+  fs.writeFileSync(path.join(memberDir, 'ledger.json'), JSON.stringify({
+    sessionId: sid, runner: 'qoder', cwd: path.join(base, 'workspace'), builtAt: '2026-11-01T00:00:00.000Z',
+    segments: [{ id: 'S01', contentHash: hash }],
+  }));
+  fs.writeFileSync(path.join(memberDir, 'claims.json'), JSON.stringify({
+    S01: { basis: 'verified', text: '先做导出' },
+  }));
+  const projDir = path.join(base, 'projects', projectDirKey);
   fs.mkdirSync(projDir, { recursive: true });
   fs.writeFileSync(path.join(projDir, 'memories.json'), JSON.stringify({
-    schema: MEMORIES_SCHEMA, scope: 'project', project: 'p-task', revision: 1, appliedOperations: [], history: [],
-    entries: [{ id: 'M01', class: '规则', dimension: '目标', text: '这个项目先做导出。', at: '2026-11-01' }],
+    schema: MEMORIES_SCHEMA, scope: 'project', project: projectDirKey, revision: 1, appliedOperations: [], history: [],
+    entries: [{ id: 'M01', class: '规则', dimension: '目标', text: '这个项目先做导出。', at: '2026-11-01',
+      evidence: [{ sid, seg: 'S01', hash, kind: 'claim', quote: '先做导出' }] }],
   }));
 
-  const a = collabBrief(root, 'p-task', { scenes: ['ui'] });
+  const a = collabBrief(root, projectDirKey, { scenes: ['ui'] });
   const at = a.map((x) => x.tag);
   for (const core of ['验收', '边界', '反馈']) assert.ok(at.includes(core), `核心维度 ${core} 不能丢`);
   assert.ok(a.some((x) => /画布要能拖拽缩放/.test(x.text)), 'UI 场景要选到带 ui 标签的画像');
@@ -5308,18 +6642,18 @@ test('协作画像按当前任务选相关条目，验收/边界/反馈不丢', 
   assert.ok(!a.some((x) => /本地字体/.test(x.text)), '带 graphic 标签的条目不能靠维度兜底混进 UI 场景');
   assert.ok(a.some((x) => /这个项目先做导出/.test(x.text)), '项目规则不按用户场景过滤');
 
-  const b = collabBrief(root, 'p-task', { scenes: ['docs'] });
+  const b = collabBrief(root, projectDirKey, { scenes: ['docs'] });
   assert.ok(b.some((x) => /迁移步骤/.test(x.text)), '文档场景要换到带 docs 标签的画像');
   assert.ok(!b.some((x) => /画布要能拖拽缩放/.test(x.text)), 'UI 条目不继续占文档场景');
 
-  const g = collabBrief(root, 'p-task', { scenes: ['graphic'] });
+  const g = collabBrief(root, projectDirKey, { scenes: ['graphic'] });
   assert.ok(g.some((x) => /本地字体/.test(x.text)), '平面场景要选到带 graphic 标签的画像');
   assert.ok(g.some((x) => /黑白稿/.test(x.text)), '同一场景可以命中多条不同维度的画像');
   assert.ok(!g.some((x) => /画布要能拖拽缩放/.test(x.text)), '显式标签优先于维度兜底');
 
-  const hybrid = collabBrief(root, 'p-task', { scenes: ['ui'], context: '迁移步骤' });
+  const hybrid = collabBrief(root, projectDirKey, { scenes: ['ui'], context: '迁移步骤' });
   assert.ok(hybrid.some((x) => /迁移步骤/.test(x.text)), '关键词命中可以越过场景标签补进来');
-  const hybrid2 = collabBrief(root, 'p-task', { scenes: ['ui'], context: '海报先出黑白稿' });
+  const hybrid2 = collabBrief(root, projectDirKey, { scenes: ['ui'], context: '海报先出黑白稿' });
   assert.ok(hybrid2.some((x) => /黑白稿/.test(x.text)), '关键词命中也能把别的场景条目拉进来');
 
   const scenes = briefScenes({
@@ -5424,6 +6758,89 @@ test('upgrade：版本水位与常驻进程任一落后都要提示，一致时�
   assert.equal(noticeFor({ head: null, deployedHead: 'abc', hubStart: 9000, stamp: 8000 }), false, '非 git 检出且进程不落后：不误报');
 });
 
+test('upgrade：内容指纹判旧版——原样重写/文档改动不误报，代码真变才报', async () => {
+  const { codeFingerprint, hubCodeHash, deriveVersionState, skillDocState, skillDocFingerprint, alignDeployWatermark, readDeploy, writeDeploy } = await import('../src/upgrade.mjs');
+  const tool = fixture('fingerprint');
+  const src = path.join(tool, 'src');
+  const web = path.join(tool, 'web');
+  fs.mkdirSync(src, { recursive: true });
+  fs.mkdirSync(web, { recursive: true });
+  fs.mkdirSync(path.join(tool, 'skill', 'convledger'), { recursive: true });
+  fs.writeFileSync(path.join(src, 'a.mjs'), 'export const a = 1;\n');
+  fs.writeFileSync(path.join(web, 'app.js'), 'var a = 1;\n');
+  fs.writeFileSync(path.join(tool, 'skill', 'convledger', 'SKILL.md'), '# skill\n');
+
+  const base = codeFingerprint(tool);
+  assert.ok(base && /^[0-9a-f]{24}$/.test(base), '代码指纹要是 24 位 hex');
+
+  // 原样重写（hook 安装器重落一遍）：mtime 变了、内容没变 → 指纹不变，不得判旧版。
+  const later = new Date(Date.now() + 3600e3);
+  fs.utimesSync(path.join(src, 'a.mjs'), later, later);
+  assert.equal(codeFingerprint(tool), base, '文件被原样重写，指纹不变');
+  const state = deriveVersionState({
+    head: 'abc', deployedHead: 'abc', hubStart: 1, stamp: Date.now() + 7200e3,
+    codeHash: base, hubHash: base, deployedHash: base, hasDeploy: true, hasHub: true,
+    skillsOk: true, skillDocOk: true,
+  });
+  assert.equal(state.state, 'installed', 'hub 跑的就是当前代码，不得报运行旧版');
+
+  // 文档改动（README/docs）不在代码面 → 指纹不变 → 水位不误报过期。
+  fs.mkdirSync(path.join(tool, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(tool, 'docs', 'x.md'), 'hello\n');
+  assert.equal(codeFingerprint(tool), base, '文档改动不影响代码指纹');
+
+  // 代码真变了 → 指纹变化 → hub/水位都要判旧版。
+  fs.writeFileSync(path.join(src, 'a.mjs'), 'export const a = 2;\n');
+  const changed = codeFingerprint(tool);
+  assert.notEqual(changed, base, '代码内容变了，指纹必须变');
+  assert.equal(deriveVersionState({ head: 'abc', deployedHead: 'abc', codeHash: changed,
+    hubHash: base, hasHub: true }).state, 'running-old', 'hub 落后 → 运行旧版');
+  assert.equal(deriveVersionState({ head: 'abc', deployedHead: 'def', codeHash: changed,
+    deployedHash: base, hasDeploy: true }).state, 'outdated', '水位落后 → 版本过期');
+
+  // 根治：hub 跑的就是当前代码、副本实时一致 → 登记簿滞后不染红每张宿主卡。
+  const liveArgs = { head: 'abc', deployedHead: 'old', codeHash: changed, deployedHash: base,
+    hubHash: changed, hasHub: true, hasDeploy: true };
+  assert.equal(deriveVersionState({ ...liveArgs, skillsOk: true, skillDocOk: false }).state,
+    'installed', 'hub 是最新且副本一致：登记簿/正本快照滞后不算版本过期');
+  assert.equal(deriveVersionState({ ...liveArgs, skillsOk: false, skillDocOk: false }).state,
+    'outdated', '副本没同步是真过期，兜底不能吞');
+
+  // hub 启动自愈水位：只认 hub 指纹一致，且幂等、不碰正本内容 hash。
+  writeDeploy(tool, { head: 'old', codeHash: base, skillCodeHash: base, skillDocHash: skillDocFingerprint(tool) });
+  assert.equal(alignDeployWatermark(tool, { hubHash: base }).aligned, false, 'hub 指纹不匹配不得对齐');
+  assert.equal(readDeploy(tool).codeHash, base, '不匹配时水位原样保留');
+  const aligned = alignDeployWatermark(tool, { hubHash: changed, hubStartedAt: '2026-12-02T00:00:00.000Z' });
+  assert.equal(aligned.aligned, true, 'hub 跑新代码时对齐水位');
+  assert.equal(readDeploy(tool).codeHash, changed, '水位追上当前代码');
+  assert.equal(readDeploy(tool).skillCodeHash, changed, '正本快照随代码对齐');
+  assert.equal(readDeploy(tool).skillDocHash, skillDocFingerprint(tool), '正本内容 hash 不动，§15 守卫保留');
+  assert.equal(readDeploy(tool).hubStartedAt, '2026-12-02T00:00:00.000Z', 'hub 启动时间同步登记');
+  assert.equal(alignDeployWatermark(tool, { hubHash: changed }).reason, 'already-current', '重复对齐幂等');
+
+  // hub.json 里没指纹的老 hub → 回退到 mtime 判据，保证升级兼容。
+  const hubFile = path.join(tool, 'out', 'hub.json');
+  fs.mkdirSync(path.dirname(hubFile), { recursive: true });
+  fs.writeFileSync(hubFile, JSON.stringify({ startedAt: '2026-01-01T00:00:00.000Z' }));
+  assert.equal(hubCodeHash(tool), null, '老 hub 没有指纹');
+  assert.equal(deriveVersionState({ head: 'abc', deployedHead: 'abc', hubStart: Date.parse('2026-01-01T00:00:00.000Z'),
+    stamp: Date.now(), codeHash: base, hasHub: true }).state, 'running-old', '老 hub 回退 mtime 判据');
+
+  // 正本快照：没快照不误报；代码变了报 code-changed；正本变了报 doc-changed。
+  // 此时代码已是 a=2（上面测「代码真变」留下的），快照必须登记当前指纹，否则自己误报自己。
+  const snapshotHash = codeFingerprint(tool);
+  writeDeploy(tool, { head: 'abc', codeHash: snapshotHash, skillCodeHash: snapshotHash, skillDocHash: skillDocFingerprint(tool) });
+  assert.equal(skillDocState(tool).ok, true, '刚登记快照不误报');
+  fs.writeFileSync(path.join(src, 'a.mjs'), 'export const a = 3;\n');
+  assert.equal(skillDocState(tool).reason, 'code-changed', '代码落后于正本快照');
+  // 代码恢复到快照时的内容，只改正本 → 应报 doc-changed（要跑 install.mjs 刷副本）。
+  fs.writeFileSync(path.join(src, 'a.mjs'), 'export const a = 2;\n');
+  fs.writeFileSync(path.join(tool, 'skill', 'convledger', 'SKILL.md'), '# skill v2\n');
+  assert.equal(skillDocState(tool).reason, 'doc-changed', '正本改了但没同步副本');
+  fs.rmSync(path.join(tool, 'out'), { recursive: true, force: true });
+  fs.rmSync(tool, { recursive: true, force: true });
+});
+
 test('upgrade：水位可读写，源码时间只认源码面不认 out 派生', () => {
   const tool = fixture('upgrade');
   fs.mkdirSync(path.join(tool, 'src'), { recursive: true });
@@ -5446,7 +6863,253 @@ test('upgrade：水位可读写，源码时间只认源码面不认 out 派生',
   fs.rmSync(tool, { recursive: true, force: true });
 });
 
-test('upgrade：命令在帮助里，--check --json 报告三项且只读', () => {
+test('版本区 UI 数据：自动版本号与 update.json 形状', async () => {
+  const { displayVersion, readRemoteState, markUpdated } = await import('../src/remote-update.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ver-ui-'));
+  fs.mkdirSync(path.join(root, 'tool'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'tool', 'out', 'state'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'tool', 'package.json'), '{"version":"0.3.0"}\n');
+  const t = Date.now();
+  const git = (argv) => {
+    if (argv[0] === 'log') return { status: 0, stdout: 'base-commit\n' };
+    if (argv[0] === 'rev-list' && argv[1] === '--count') return { status: 0, stdout: '50\n' };
+    if (argv[0] === 'status') return { status: 0, stdout: '' };
+    if (argv[0] === 'rev-parse') return { status: 0, stdout: 'cccccccccccccccccccccccccccccccccccccccc\n' };
+    return { status: 0, stdout: '' };
+  };
+  const base = { toolRoot: path.join(root, 'tool'), repoRoot: root, fsApi: fs, gitRunner: git };
+  const v = displayVersion(base);
+  assert.equal(v.base, '0.3.0');
+  assert.equal(v.current, '0.3.50', '基线 patch + 提交数');
+  // 缓存：落后 3 个提交、可更新
+  fs.writeFileSync(path.join(root, 'tool', 'out', 'state', 'remote-head.json'), JSON.stringify({
+    checkedAt: t, localSha: 'aaaaaaaa', remoteSha: 'bbbbbbbb', behind: 3, ahead: 0, hasUpdate: true,
+  }));
+  const s = readRemoteState({ ...base, now: t });
+  assert.equal(s.hasUpdate, true);
+  assert.equal(s.current, '0.3.50');
+  assert.equal(s.latest, '0.3.53', '新版号 = 当前 + 落后数');
+  assert.equal(s.behind, 3);
+  assert.equal(s.canUpdate, true);
+  assert.equal(s.reason, null);
+  // 过期缓存不当真
+  assert.equal(readRemoteState({ ...base, now: t + 8 * 24 * 3600e3 }).hasUpdate, false, '7 天前的缓存不提示');
+  // 更新后缓存清干净，不再提示
+  fs.writeFileSync(path.join(root, 'tool', 'out', 'state', 'remote-head.json'), JSON.stringify({
+    checkedAt: t, localSha: 'aaaaaaaa', remoteSha: 'bbbbbbbb', behind: 3, ahead: 0, hasUpdate: true,
+  }));
+  markUpdated({ ...base, now: t + 1000 });
+  assert.equal(readRemoteState({ ...base, now: t + 1000 }).hasUpdate, false, '升级后不再提示');
+  // UI 结构断言：左栏常驻真实版本，hero 与 footer 共用更新条
+  const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="rail-version"') && html.includes('id="rail-update"'), '左栏版本区要常驻并显示更新入口');
+  const updateCss = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+  assert.match(updateCss, /\.railcredit \{ display: flex; flex: 0 1 auto; min-width: 0;/, '窄屏版本区必须可收缩，长提示不能挤掉导航');
+  assert.match(updateCss, /\.railcredit \.railupdate \{[^}]*max-width: 150px;/, '窄屏升级提示限宽并允许换行');
+  assert.match(updateCss, /\.tools \{ top: 60px; right: 16px; \}/, '窄屏工具条不能遮住版本升级按钮');
+  assert.match(updateCss, /main \{ padding: 100px 16px 32px; \}/, '窄屏为工具条独立一行留出空间');
+  assert.match(updateCss, /grid-template-columns: 32px minmax\(0, 1fr\) auto/, '390px 版本区独立成行，导航不被挤压');
+  assert.match(updateCss, /\.tools \{ top: 92px; \}/, '390px 两行侧栏要给工具条留位');
+  assert.match(updateCss, /main \{ padding: 132px 16px 32px; \}/, '390px 主区避开两行侧栏');
+  const mapSource = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+  assert.match(mapSource, /'update', '--port', String\(port0\)/, '升级要重启当前 hub 端口，不能固定回 8765');
+  assert.match(mapSource, /activeAfterCheck\?\.state === 'running'/, '并发升级在远端检查后必须再次互斥');
+  assert.match(mapSource, /jobFile, jobId, state: 'failed'/, '启动异常与迟到回执都要绑定具体任务');
+  assert.match(mapSource, /CONVLEDGER_UPDATE_JOB_ID: jobId/, '子进程终态写入也要拿到任务 id');
+  assert.match(mapSource, /pid: child\.pid/, '升级任务要记录子进程 pid，超时才能终止整个进程树');
+  const cliSource = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
+  assert.match(cliSource, /acquireUpgradeLock\(TOOL_ROOT\)/, 'CLI update 与页面升级共享跨进程锁');
+  assert.match(cliSource, /CONVLEDGER_UPGRADE_LOCK = lock\.token/, 'git pull 的 post-merge 要认出外层 update 已持锁');
+  assert.match(cliSource, /releaseUpgradeLock\(lock\)/, '更新成功或失败都必须释放升级锁');
+  assert.match(cliSource, /const failUpdate = \(reason\) => \{[\s\S]*?process\.exitCode = 1;/, 'update 失败只能设退出码，不能 process.exit 跳过 finally 释放锁');
+  assert.match(cliSource, /configuredHubPort\(TOOL_ROOT\)/, '不带 --port 时从 hub.json 读取实际端口');
+  assert.match(cliSource, /CONVLEDGER_HUB_PORT: String\(port0\)/, 'git pull 的 post-merge 必须拿到当前端口');
+  assert.match(cliSource, /runUpgrade\(TOOL_ROOT, \{ port: port0, store: root \}\)/, 'update 自己的升级兜底也不能丢端口');
+  assert.match(cliSource, /const jobId = process\.env\.CONVLEDGER_UPDATE_JOB_ID \|\| null;/, 'CLI 终态回执按启动时任务 id 校验');
+  assert.ok(html.includes('id="vh-version"') && html.includes('id="gf-version"'), '说明书两处版本号要能被真实版本刷新');
+  const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.ok(js.includes('/update.json?refresh=1') || js.includes("(refresh ? '?refresh=1' : '')"), 'UI 要能主动触发远端检查');
+  assert.ok(js.includes("fetch('/update'") && js.includes("job.state === 'running'"), '升级结果必须等任务终态，不能把没有新版当成功');
+  assert.ok(js.includes("retry.textContent = '重试'"), '升级失败且仍可升级时要给重试入口');
+  assert.ok(js.includes('请求响应丢失，正在确认服务端任务'), 'POST 响应丢失不能冒充升级失败');
+  assert.ok(js.includes("job.reason ? '正在确认升级…'") && js.includes('node.title = job.reason'), '响应丢失后的确认状态要可见，完整原因留 title');
+  assert.ok(js.includes('confirmLostUpdate') && js.includes('20000'), '响应丢失后要限时持续确认服务端任务');
+  assert.ok(js.includes('new AbortController()') && js.includes('30000'), '升级 POST 要有超时，不能无限挂起');
+  assert.match(js, /node\.id === 'rail-update' \? '升级失败'/, '左栏失败提示用短文案，完整原因留 title 与说明页');
+  assert.match(js, /60 \* 60 \* 1000/, '页面可见时每小时检查一次');
+});
+
+test('页面远端检查：异步不阻塞、单飞、失败保留旧缓存', async () => {
+  const { checkRemoteAsync, createRemoteChecker } = await import('../src/remote-update.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-async-'));
+  const t = Date.now();
+  fs.mkdirSync(path.join(root, 'out', 'state'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'out', 'state', 'remote-head.json'), JSON.stringify({ checkedAt: t - 1000, hasUpdate: false }));
+  const git = async (argv) => {
+    if (argv[0] === 'ls-remote') return { status: 0, stdout: 'bbbbbbbb refs/heads/main\n' };
+    if (argv[0] === 'rev-parse') return { status: 0, stdout: 'aaaaaaaa\n' };
+    if (argv[2] === 'aaaaaaaa..bbbbbbbb') return { status: 0, stdout: '2\n' };
+    return { status: 0, stdout: '0\n' };
+  };
+  const base = { toolRoot: root, repoRoot: root, gitRunner: git, now: t, force: true };
+  const r = await checkRemoteAsync(base);
+  assert.equal(r.checked, true);
+  assert.equal(r.hasUpdate, true);
+  assert.equal(r.behind, 2);
+  const offline = await checkRemoteAsync({ ...base, gitRunner: async (argv) => argv[0] === 'ls-remote' ? { status: 1 } : git(argv) });
+  assert.equal(offline.checked, false);
+  assert.equal(offline.hasUpdate, true, '离线不覆盖最后一次可用结果');
+  let calls = 0, release;
+  const waiting = new Promise((resolve) => { release = resolve; });
+  const once = createRemoteChecker(() => { calls++; return waiting; });
+  const a = once({}), b = once({});
+  await Promise.resolve();
+  assert.equal(calls, 1, '并发页面请求只能跑一次远端检查');
+  release('ok');
+  assert.deepEqual(await Promise.all([a, b]), ['ok', 'ok']);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('升级任务：落盘终态、超时可见、成功失败不互相覆盖', async () => {
+  const { writeUpdateJob, readUpdateJob, finishUpdateJob, updateJobFile } = await import('../src/remote-update.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'update-job-'));
+  const t = Date.now();
+  const file = updateJobFile(root);
+  writeUpdateJob(root, { id: 'j1', state: 'running', startedAt: new Date(t).toISOString() });
+  assert.equal(readUpdateJob(root, { now: t + 1000 }).state, 'running');
+  assert.equal(finishUpdateJob({ toolRoot: root, jobFile: file, state: 'done', now: t + 2000 }).state, 'done');
+  assert.equal(finishUpdateJob({ toolRoot: root, jobFile: file, state: 'failed', now: t + 3000 }).state, 'done', '终态不能被迟到消息改写');
+  writeUpdateJob(root, { id: 'j2', state: 'running', startedAt: new Date(t).toISOString() });
+  assert.equal(finishUpdateJob({ toolRoot: root, jobFile: file, jobId: 'j1', state: 'failed', now: t + 4000 }).state, 'running', '旧任务的迟到回执不能改新任务');
+  assert.equal(readUpdateJob(root, { now: t + 16 * 60 * 1000 }).state, 'failed', 'hub 重启后僵尸任务要按超时收尾');
+  writeUpdateJob(root, { id: 'j3', state: 'running', startedAt: new Date(t).toISOString(), pid: 43210 });
+  const killed = [];
+  assert.equal(readUpdateJob(root, { now: t + 16 * 60 * 1000, killer: (pid) => { killed.push(pid); return true; } }).state, 'failed');
+  assert.deepEqual(killed, [43210], '超时必须终止旧升级进程，不能只改状态');
+  writeUpdateJob(root, { id: 'j4', state: 'running', startedAt: new Date(t).toISOString(), pid: 43211 });
+  assert.equal(readUpdateJob(root, { now: t + 16 * 60 * 1000, killer: () => false }).state, 'running', '旧进程终止失败时保持 running，禁止并发重试');
+  writeUpdateJob(root, { id: 'j5', state: 'running', startedAt: new Date(t).toISOString() });
+  assert.equal(finishUpdateJob({ toolRoot: root, jobFile: file, state: 'failed', now: t + 5000 }).state, 'failed');
+  assert.equal(finishUpdateJob({ toolRoot: root, jobFile: file, state: 'done', now: t + 6000 }).state, 'done', '并发终态以成功标记为准');
+  assert.equal(finishUpdateJob({ toolRoot: root, jobFile: file, state: 'failed', now: t + 7000 }).state, 'done', '迟到失败不能覆盖成功标记');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('升级超时终止：POSIX 根进程退出但进程组残留也不算成功', async () => {
+  const { terminateUpdateProcess } = await import('../src/remote-update.mjs');
+  let aliveChecks = 0;
+  const stillAlive = terminateUpdateProcess(43210, {
+    platform: 'linux', signal: () => {}, wait: () => {},
+    alive: () => aliveChecks++ === 0, groupAlive: () => true,
+  });
+  assert.equal(stillAlive, false, '根进程没了但子树还在，必须禁止重试');
+  aliveChecks = 0;
+  let groupChecks = 0;
+  const gone = terminateUpdateProcess(43210, {
+    platform: 'linux', signal: () => {}, wait: () => {},
+    alive: () => aliveChecks++ === 0, groupAlive: () => ++groupChecks > 2,
+  });
+  assert.equal(gone, true, '根进程与进程组都消失才允许重试');
+});
+
+test('升级跨进程锁：同进程重入、异进程互斥、残留锁保守拒绝', async () => {
+  const { acquireUpgradeLock, releaseUpgradeLock, upgradeLockFile } = await import('../src/upgrade.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-lock-'));
+  try {
+    const first = acquireUpgradeLock(root);
+    assert.equal(first.ok, true);
+    assert.equal(first.owned, true);
+    const reentrant = acquireUpgradeLock(root);
+    assert.equal(reentrant.ok, true);
+    assert.equal(reentrant.owned, false, 'CLI update 外层持锁后，runUpgrade 必须可重入');
+    releaseUpgradeLock(reentrant);
+    assert.ok(fs.existsSync(upgradeLockFile(root)), '重入释放不能提前拿走外层锁');
+    const busy = acquireUpgradeLock(root, { pid: process.pid + 1 });
+    assert.equal(busy.ok, false, '另一个活进程持锁时必须拒绝');
+    releaseUpgradeLock(first);
+    assert.equal(fs.existsSync(upgradeLockFile(root)), false, '外层释放后锁文件必须删除');
+    fs.writeFileSync(upgradeLockFile(root), JSON.stringify({ token: 'stale', pid: 999999 }));
+    const stale = acquireUpgradeLock(root);
+    assert.equal(stale.ok, false, '残留锁不能自动删除，避免恢复竞态误删新锁');
+    assert.equal(stale.stale, true);
+    assert.ok(fs.existsSync(upgradeLockFile(root)), '保守拒绝时保留现场，供确认后手动清理');
+    fs.unlinkSync(upgradeLockFile(root));
+    const recovered = acquireUpgradeLock(root);
+    assert.equal(recovered.ok, true, '确认并清理残留锁后允许重新升级');
+    releaseUpgradeLock(recovered);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('远端新版本提示：git 通道查远端、24h 节流、离线静默、ff-only 闸门', async () => {
+  const { checkRemote, remoteUpdateNotice, canFastForward, CHECK_INTERVAL_MS } = await import('../src/remote-update.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-update-'));
+  const t = Date.now();
+  const calls = [];
+  // 注入假 git：ls-remote 返回远端新 SHA，rev-list 报落后 3 个
+  const git = (argv) => {
+    calls.push(argv.join(' '));
+    if (argv[0] === 'ls-remote') return { status: 0, stdout: `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/heads/main\n` };
+    if (argv[0] === 'rev-parse') return { status: 0, stdout: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' };
+    if (argv[0] === 'rev-list') return { status: 0, stdout: argv[2].startsWith('aaaaaaaa') ? '3\n' : '0\n' };
+    if (argv[0] === 'status' && argv[1] === '--porcelain') return { status: 0, stdout: '' };
+    return { status: 0, stdout: '' };
+  };
+  const base = { toolRoot: root, repoRoot: root, fsApi: fs, gitRunner: git, now: t };
+  const r = checkRemote(base);
+  assert.equal(r.checked, true);
+  assert.equal(r.hasUpdate, true);
+  assert.equal(r.behind, 3);
+  assert.equal(r.localSha, 'aaaaaaaa');
+  assert.equal(r.remoteSha, 'bbbbbbbb');
+  const n = checkRemote({ ...base, now: t + 1000 });
+  assert.equal(n.cached, true, '24h 内只读缓存，不再查 git');
+  assert.equal(calls.length, 4, 'ls-remote + rev-parse + 2×rev-list，节流后不再增加');
+  assert.match(remoteUpdateNotice({ toolRoot: root, now: t + 1000 }), /更新 convledger/);
+  assert.match(remoteUpdateNotice({ toolRoot: root, now: t + 1000 }), /落后 3 个提交/);
+  // 过期缓存不提示
+  assert.equal(remoteUpdateNotice({ toolRoot: root, now: t + 8 * 24 * 3600e3 }), '');
+  // 离线静默：ls-remote 失败，不提示、不覆盖已有缓存
+  const offline = checkRemote({ ...base, now: t + 2 * CHECK_INTERVAL_MS, force: true,
+    gitRunner: (argv) => argv[0] === 'ls-remote' ? { status: 1, stdout: '' } : git(argv) });
+  assert.equal(offline.checked, false);
+  assert.match(offline.error, /远端不可达/);
+  assert.match(remoteUpdateNotice({ toolRoot: root, now: t + 2 * CHECK_INTERVAL_MS }), /更新 convledger/, '离线保留上次结果但不当新错误');
+  // ff-only 闸门：脏工作树拒绝
+  assert.equal(canFastForward({ repoRoot: root, gitRunner: git }).ok, true);
+  assert.equal(canFastForward({ repoRoot: root,
+    gitRunner: (argv) => argv[0] === 'status' ? { status: 0, stdout: ' M src/x.mjs\n' } : git(argv) }).ok, false);
+});
+
+test('upgrade：Skill 正本落后于代码要报不同步（堵副本一致但正本旧的盲区）', async () => {
+  const { skillDocState, codeStamp, codeFingerprint, skillDocFingerprint, writeDeploy } = await import('../src/upgrade.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skilldoc-'));
+  fs.mkdirSync(path.join(root, 'skill', 'convledger'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'skill', 'convledger', 'SKILL.md'), '# old\n');
+  fs.writeFileSync(path.join(root, 'src', 'x.mjs'), 'x\n');
+  const base = codeFingerprint(root);
+  assert.ok(codeStamp(root) > 0, '代码面 stamp 要读得到');
+  // 没有快照的历史水位不误报（升级兼容）
+  assert.equal(skillDocState(root).ok, true, '没有同步快照时不误报');
+  writeDeploy(root, { head: 'abc', codeHash: base, skillCodeHash: base, skillDocHash: skillDocFingerprint(root) });
+
+  // 代码改了、正本没跟上 → 报 code-changed（不看 mtime）
+  fs.writeFileSync(path.join(root, 'src', 'x.mjs'), 'x2\n');
+  const stale = skillDocState(root);
+  assert.equal(stale.ok, false, '代码指纹变化必须报不同步');
+  assert.equal(stale.reason, 'code-changed');
+  assert.match(stale.detail, /先改 skill\/convledger\/SKILL\.md/);
+
+  // 代码恢复、正本改了但没刷副本 → 报 doc-changed；重登快照后转绿
+  fs.writeFileSync(path.join(root, 'src', 'x.mjs'), 'x\n');
+  fs.writeFileSync(path.join(root, 'skill', 'convledger', 'SKILL.md'), '# new\n');
+  assert.equal(skillDocState(root).reason, 'doc-changed', '正本改了要提示刷副本');
+  writeDeploy(root, { head: 'abc', codeHash: codeFingerprint(root), skillCodeHash: codeFingerprint(root), skillDocHash: skillDocFingerprint(root) });
+  assert.equal(skillDocState(root).ok, true, '快照更新后应转绿');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('upgrade：命令在帮助里，--check --json 报告四项且只读', () => {
   const help = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
   assert.match(help, /convledger upgrade \[--check\]/, '帮助里要有 upgrade，命令表才认得它');
   // 用一个没人监听的端口：hub 必然判落后，且绝不碰真 8765。
@@ -5466,7 +7129,7 @@ test('upgrade：命令在帮助里，--check --json 报告三项且只读', () =
   }
   assert.equal(r.status, 1, '有不同步项时 --check 要返回非零，脚本才能判断');
   const j = JSON.parse(r.stdout);
-  assert.deepEqual(j.items.map((i) => i.name), ['skills', 'hub', 'deploy'], '三项分别是副本／常驻进程／水位');
+  assert.deepEqual(j.items.map((i) => i.name), ['skills', 'skilldoc', 'hub', 'deploy'], '四项分别是副本／正本时效／常驻进程／水位');
   assert.equal(j.ok, false);
   assert.match(j.items.find((i) => i.name === 'hub').detail, /端口 59999/, '不用真端口也要如实说没在跑');
   assert.deepEqual(j.actions, [], '--check 不能有任何动作');
@@ -5474,12 +7137,12 @@ test('upgrade：命令在帮助里，--check --json 报告三项且只读', () =
   assert.equal(afterState, beforeState, '只读检查不改水位文件');
 });
 
-test('去常驻：宿主 hook 不再补起工作台，hub 自带门禁与人走灯灭（2026-11-14 口径）', () => {
+test('按需起、显式停：宿主 hook 不再补起工作台，hub 自带门禁；空闲不再自杀（2026-11-15 口径）', () => {
   const src = fs.readFileSync(new URL('../hooks/ledger-brief.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /ensureHubFromHost/, 'hook 不再拉起/保活 hub——后台常驻下线');
   assert.doesNotMatch(src, /'--serve'/, 'hook 不再 spawn hub 进程');
   const map = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
-  assert.match(map, /人走灯灭/, 'hub 要自带空闲退出，不留常驻后台');
+  assert.doesNotMatch(map, /idleTimer/, 'hub 不再按 10 分钟空闲自杀；生命周期交给托盘退出或 map --stop');
   assert.match(map, /timingSafeEqual/, '门禁校验要恒时比较，别用 === 比密钥');
   assert.match(map, /只对桌面应用窗口开放/, '无 token 请求要 403，浏览器 Web 入口下线');
   assert.match(map, /token: hubToken/, 'serveMap 要把 token 交回给启动方');
@@ -5522,9 +7185,46 @@ test('拉完代码自动升级：post-merge 安装幂等、不覆盖别人的 ho
   assert.equal(removeGitHook(repo).action, 'foreign-untouched');
 
   const src = fs.readFileSync(new URL('../hooks/git-post-merge.mjs', import.meta.url), 'utf8');
-  assert.match(src, /\[CLI, 'upgrade'\]/, '拉完要真跑 upgrade，不是只写标记');
+  assert.match(src, /\[cli, 'upgrade', '--port', String\(port\)\]/, '拉完要真跑 upgrade，并继承当前 hub 端口');
+  assert.match(src, /CONVLEDGER_HUB_PORT/, '页面更新要把端口传给 post-merge，避免固定回 8765');
+  assert.match(src, /recordedHubPort\(tool\)/, '手工 pull 要从 hub.json 读取实际端口');
+  assert.match(src, /process\.exitCode = Number\.isInteger\(r\.status\)/, 'post-merge 失败要把非零退出码交给 Git');
   assert.match(src, /stdio: 'inherit'/, '同步执行，避免 detached 子进程被命令会话清理');
   fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test('拉完代码自动升级：实际端口透传、失败回码、外层锁不重复升级', async () => {
+  const { runPostMerge } = await import('../hooks/git-post-merge.mjs');
+  const tool = fs.mkdtempSync(path.join(os.tmpdir(), 'post-merge-port-'));
+  const oldPort = process.env.CONVLEDGER_HUB_PORT;
+  const oldLock = process.env.CONVLEDGER_UPGRADE_LOCK;
+  try {
+    delete process.env.CONVLEDGER_HUB_PORT;
+    delete process.env.CONVLEDGER_UPGRADE_LOCK;
+    fs.mkdirSync(path.join(tool, 'out'), { recursive: true });
+    fs.mkdirSync(path.join(tool, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tool, 'out', 'hub.json'), JSON.stringify({ port: 58767 }));
+    const result = path.join(tool, 'args.json');
+    fs.writeFileSync(path.join(tool, 'src', 'cli.mjs'),
+      `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(result)}, JSON.stringify(process.argv.slice(2)));`);
+    const r = runPostMerge(tool);
+    assert.equal(r.ok, true, `post-merge 失败：${r.error}`);
+    assert.deepEqual(JSON.parse(fs.readFileSync(result, 'utf8')), ['upgrade', '--port', '58767']);
+
+    fs.writeFileSync(path.join(tool, 'src', 'cli.mjs'), 'process.exit(7);');
+    assert.equal(runPostMerge(tool).status, 7, '子 CLI 失败必须原样回传非零退出码');
+
+    fs.mkdirSync(path.join(tool, 'out', 'state'), { recursive: true });
+    fs.writeFileSync(path.join(tool, 'out', 'state', 'upgrade.lock'), JSON.stringify({ token: 'outer-update' }));
+    process.env.CONVLEDGER_UPGRADE_LOCK = 'outer-update';
+    assert.equal(runPostMerge(tool).skipped, 'update 外层接管同步', '父 update 持锁时 hook 不能二次升级');
+  } finally {
+    if (oldPort === undefined) delete process.env.CONVLEDGER_HUB_PORT;
+    else process.env.CONVLEDGER_HUB_PORT = oldPort;
+    if (oldLock === undefined) delete process.env.CONVLEDGER_UPGRADE_LOCK;
+    else process.env.CONVLEDGER_UPGRADE_LOCK = oldLock;
+    fs.rmSync(tool, { recursive: true, force: true });
+  }
 });
 
 test('拉完代码自动升级：on/off 带上 git 层', () => {
@@ -5545,12 +7245,13 @@ test('upgrade：/health 探不到时仍按 hub.json 的 pid 停旧进程，不�
   const src = fs.readFileSync(new URL('../src/upgrade.mjs', import.meta.url), 'utf8');
   assert.match(src, /recordedHubPid\(tool, port\)/, '重启前把同端口记录的 pid 一起收进停机名单');
   assert.match(src, /端口上仍是旧 hub/, '探测到旧 pid 不许报成「起新 hub」');
+  assert.match(src, /writeShortcuts\(path\.dirname\(tool\)\)/, '每次 upgrade 都要刷新快捷方式，不能等用户删图标');
   fs.rmSync(tool, { recursive: true, force: true });
 });
 
 test('upgrade：有动作时结论说「本次已同步」，没动作才说「已是最新」', () => {
   const base = { head: 'abc1234', stamp: Date.now(), items: [] };
-  assert.match(upgradeLines({ ...base, actions: ['同步五家 Skill 副本'], ok: true }), /本次已同步到位/);
+  assert.match(upgradeLines({ ...base, actions: ['同步八家 Skill 副本'], ok: true }), /本次已同步到位/);
   assert.match(upgradeLines({ ...base, actions: ['起 hub 超时'], ok: false }), /同步后仍有不同步项/);
   assert.match(upgradeLines({ ...base, actions: [], ok: true }), /已是最新/);
   assert.match(upgradeLines({ ...base, actions: [], ok: false }), /仍有不同步项/);
@@ -5559,13 +7260,26 @@ test('upgrade：有动作时结论说「本次已同步」，没动作才说「�
 test('hook 的会话根与 ADAPTERS 同源：Claude Code 不再判 no-source，Stop 能补建账本', () => {
   // 真机 2026-11-13：claude -p 的 SessionStart 注了「借来的账本」、Stop 报 no-source。
   // 根因是 hook 自己只列了 Qoder/WorkBuddy 两个根，而 CLI 的 ADAPTERS 早就认 ~/.claude/projects。
-  const roots = sourceRoots();
-  for (const tail of ['/.claude/projects', '/.qoder/projects', '/.workbuddy/projects']) {
-    assert.ok(roots.some((r) => r.endsWith(tail)), `sourceRoots 少了 ${tail}`);
+  // 根路径按环境变量惰性推导：在 Qoder CN 会话里跑测试时 QODER_CONFIG_DIR 会把 ~/.qoder 改掉，
+  // 这里先摘掉覆盖量，按默认形状核对清单是否覆盖全部六家，再原样还原。
+  const envKeys = ['QODER_CONFIG_DIR', 'QODER_CN_CONFIG_DIR', 'CLAUDE_CONFIG_DIR', 'WORKBUDDY_CONFIG_DIR', 'CODEX_HOME'];
+  const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+  let roots;
+  try {
+    for (const k of envKeys) delete process.env[k];
+    roots = sourceRoots();
+    for (const tail of ['/.claude/projects', '/.qoder/projects', '/.workbuddy/projects']) {
+      assert.ok(roots.some((r) => r.endsWith(tail)), `sourceRoots 少了 ${tail}`);
+    }
+    assert.deepEqual(roots,
+      [...new Set(ADAPTERS.flatMap((a) => a.roots))].map((r) => r.replace(/\\/g, '/')),
+      'sourceRoots 必须与 ADAPTERS 完全一致（投影根可被环境变量改写，不许写死路径形状）');
+  } finally {
+    for (const k of envKeys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
   }
-  assert.deepEqual(roots,
-    [...new Set(ADAPTERS.flatMap((a) => a.roots))].map((r) => r.replace(/\\/g, '/')),
-    'sourceRoots 必须与 ADAPTERS 完全一致（投影根可被环境变量改写，不许写死路径形状）');
   const hookSrc = fs.readFileSync(new URL('../hooks/ledger-brief.mjs', import.meta.url), 'utf8');
   assert.match(hookSrc, /function scanRoots\(\)[\s\S]{0,300}sourceRoots\(\)/, 'hook 必须复用 ADAPTERS 的清单，不许再手写一份');
   assert.match(hookSrc, /late-build/, '开场源太短没建账时，收尾要补建一次');
@@ -5598,6 +7312,38 @@ test('hook 的会话根与 ADAPTERS 同源：Claude Code 不再判 no-source，S
   assert.ok(fs.existsSync(`${base}/store/${SID}/ledger.json`), '补建后账本没落盘');
   const led = JSON.parse(fs.readFileSync(`${base}/store/${SID}/ledger.json`, 'utf8'));
   assert.equal(led.runner, 'claude-code', `runner 认错了：${led.runner}`);
+});
+
+test('Qoder CN hook 投递证据归属 .qoder-cn，不误标 Qoder', () => {
+  const base = fixture('qoder-cn-hook-evidence');
+  const sid = 'qoder-cn-evidence-01';
+  const transcript = `${base}/qoder-cn/projects/D--fixture/${sid}.jsonl`;
+  const toolName = 'QoderCnEvidenceProbe';
+  const hostFile = `${tools}/out/hook-inputs/PostToolUse-qoder-cn-${toolName}-host.json`;
+  const genericFile = `${tools}/out/hook-inputs/PostToolUse-${toolName}-host.json`;
+  try {
+    const env = {
+      ...process.env,
+      QODER_CONFIG_DIR: `${base}/qoder`,
+      QODER_CN_CONFIG_DIR: `${base}/qoder-cn`,
+      CONVLEDGER_HOOK_STORE: `${base}/store`,
+      CONVLEDGER_HOOK_LOG: `${base}/hook-log.jsonl`,
+    };
+    const run = spawnSync(process.execPath, ['hooks/ledger-brief.mjs', '--origin', 'host'], {
+      cwd: tools, encoding: 'utf8', env,
+      input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: sid, cwd: 'D:/fixture/qoder-cn',
+        transcript_path: transcript, tool_name: toolName, tool_input: {}, tool_response: { kind: 'completed', exitCode: 0 } }),
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const shape = JSON.parse(fs.readFileSync(hostFile, 'utf8'));
+    assert.equal(shape.host, 'qoder-cn', '.qoder-cn 的投递证据没有归到独立宿主');
+    assert.equal(shape.session_id, sid);
+    assert.equal(JSON.parse(fs.readFileSync(genericFile, 'utf8')).host, 'qoder-cn');
+  } finally {
+    fs.rmSync(hostFile, { force: true });
+    fs.rmSync(genericFile, { force: true });
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test('OpenCode 插件跨实例派活去重：同一 10 分钟窗口只放行一次', () => {
@@ -5693,9 +7439,11 @@ test('派活能力表全表契约：出处与真机证据齐全，证伪入口�
   assert.ok(t.rows.find((r) => r.host === 'claude-code').blocked, '表里要标出被拦下的那一行');
   assert.ok(t.rows.find((r) => r.host === 'qoder').evidence, '每家都要能在 CLI 查到出处');
   fs.rmSync(base, { recursive: true, force: true });
+
 });
 
-test('宿主状态单一源：能力表、Skill 与 CHANGELOG 口径一致', () => {
+test('宿主状态单一源：四处口径一致，活跃文档不许留过期结论', () => {
+  // 2026-11-13 用户要求：别再从旧 CHANGELOG / 旧 PRD 里摘出「只有 Qoder 和 WorkBuddy 能用」。
   const skill = fs.readFileSync(new URL('../skill/convledger/SKILL.md', import.meta.url), 'utf8');
   const changelog = fs.readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8');
 
@@ -5705,28 +7453,32 @@ test('宿主状态单一源：能力表、Skill 与 CHANGELOG 口径一致', () 
     assert.deepEqual(capsWarnings({ [host]: c }), [], `${host} 状态自相矛盾或缺字段`);
   }
   assert.equal(DEFAULT_CAPS['claude-code'].status, 'verified', 'Claude Code 已真机跑通，不许回退成未实测');
+  assert.equal(DEFAULT_CAPS['qoder-cn'].status, 'partial', 'Qoder CN 已有部分真机证据，但不许越过 Stop 与后台派活缺口写成已验证');
   assert.equal(DEFAULT_CAPS.opencode.status, 'verified', 'OpenCode 已真机跑通，不许回退成未实测');
   assert.equal(DEFAULT_CAPS.codex.status, 'untested', 'Codex 没真机证据，不许写成已验证');
 
-  // ② 活跃文档不许再出现旧结论；CHANGELOG 历史段豁免，但必须有读法声明
+  // ③ 活跃文档不许再出现旧结论；CHANGELOG 历史段豁免，但必须有读法声明
   const active = ['../../README.md', '../skill/convledger/SKILL.md'];
   const stale = /尚未在本机实测投递|后台派发路径待真机跑满一轮|派活链路待真机验证|(Claude Code|OpenCode)[^\n]{0,40}(未实测投递|不能用|尚未接入)/;
   for (const f of active) assert.doesNotMatch(fs.readFileSync(new URL(f, import.meta.url), 'utf8'), stale, `${f} 还留着过期的宿主状态口径`);
   assert.match(changelog, /历史条目[\s\S]{0,120}当时的结论/, 'CHANGELOG 头部要声明历史条目不是现状');
   assert.match(skill, /不是只有 Qoder 和 WorkBuddy 能用/, 'Skill 要明说四家都能用，别让 agent 照旧口径转述');
 
-  // ③ 五家已装副本（本机有就查）关键句与正本一致
+  // ④ 八家已装副本（本机有就查）关键句与正本一致
   const marker = '不是只有 Qoder 和 WorkBuddy 能用';
   const copies = [
     path.join(os.homedir(), '.qoder', 'skills', 'convledger', 'SKILL.md'),
+    path.join(os.homedir(), '.qoder-cn', 'skills', 'convledger', 'SKILL.md'),
     path.join(os.homedir(), '.claude', 'skills', 'convledger', 'SKILL.md'),
     path.join(os.homedir(), '.workbuddy', 'skills', 'convledger', 'SKILL.md'),
     path.join(os.homedir(), '.config', 'opencode', 'skills', 'convledger', 'SKILL.md'),
     path.join(os.homedir(), '.codex', 'skills', 'convledger', 'SKILL.md'),
+    path.join(os.homedir(), '.trae-cn', 'skills', 'convledger', 'SKILL.md'),
+    path.join(os.homedir(), '.codebuddy', 'skills', 'convledger', 'SKILL.md'),
   ];
   for (const p of copies) if (fs.existsSync(p)) assert.ok(fs.readFileSync(p, 'utf8').includes(marker), `${p} 副本没同步新状态口径`);
 
-  // ④ CLI 的权威表带 status / gaps，且与能力表一致
+  // ⑤ CLI 的权威表带 status / gaps，且与能力表一致
   const base = fixture('caps-status');
   const root = path.join(base, 'store');
   fs.mkdirSync(root, { recursive: true });
@@ -5762,14 +7514,38 @@ test('常驻 hub 暂停标记：App 全局暂停按钮 / hub 端点 / 宿主事�
   fs.rmSync(base, { recursive: true, force: true });
 });
 
-test('加载纪律：默认档位与 CLI 一致', () => {
+test('赞赏入口：顶栏按钮、弹窗、提示语与两张收款码全部到位', () => {
+  const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+  const css = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+  const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const mapSrc = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+  assert.match(html, /id="reward"/, 'App 顶栏要有赞赏按钮');
+  assert.match(html, /id="rewardover"/, '要有赞赏弹窗');
+  assert.match(html, /如果你觉得这个工具很好用，请赞赏作者，这是作者不断更新的动力/, '弹窗提示语必须是指定原话');
+  assert.match(html, /src="\/reward\/wechat\.png"/, '弹窗要有微信赞赏码');
+  assert.match(html, /src="\/reward\/alipay\.png"/, '弹窗要有支付宝赞赏码');
+  assert.match(js, /getElementById\('reward'\)/, 'app.js 要绑定赞赏按钮');
+  assert.match(js, /getElementById\('rewardx'\)/, 'app.js 要绑定弹窗关闭');
+  assert.match(css, /\.rewardover\[hidden\] \{ display: none; \}/, '弹窗默认隐藏');
+  assert.match(mapSrc, /'\/reward\/wechat\.png'/, 'hub 要注册微信收款码路由');
+  assert.match(mapSrc, /'\/reward\/alipay\.png'/, 'hub 要注册支付宝收款码路由');
+  for (const rel of ['reward/wechat.png', 'reward/alipay.png']) {
+    const b = fs.readFileSync(new URL(`../web/${rel}`, import.meta.url));
+    assert.equal(b.subarray(1, 4).toString(), 'PNG', `${rel} 必须是有效 PNG`);
+    assert.ok(b.readUInt32BE(16) >= 200 && b.readUInt32BE(20) >= 200, `${rel} 要够大能扫码`);
+  }
+  const pubSet = mapSrc.match(/const PUBLIC_STATIC = new Set\(\[([\s\S]*?)\]\)/)?.[1] || '';
+  assert.ok(!/\/reward\//.test(pubSet), '收款码不走公开静态，保留门禁');
+});
+
+test('加载纪律：默认档位与文档、CLI、RULES 四处一致', () => {
   const prefs = fs.readFileSync(new URL('../src/prefs.mjs', import.meta.url), 'utf8');
   const cli = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
   assert.match(prefs, /autoBuild:\s*'off'/, 'prefs 默认档位必须是 off');
   assert.match(cli, /buildN = flags\.all \? Infinity : 0/, 'CLI 默认只建当前这一段');
 });
 
-test('长历史按片建账：首次只建尾部一片、每轮补一片、存量全量账本零回归', () => {
+test('长历史按片建账：首次只建尾部一片、每轮补一片、存量全量账本零回归（RULES §13）', () => {
   const base = fixture('window-slice');
   const SID = 'window-slice-0001';
   const src = `${base}/${SID}.jsonl`;
@@ -5880,9 +7656,1992 @@ test('综述落盘不再每次都重建：历史块走快路径，锚点过期�
     '重建必须在「校验落败」之后，不能又挪回开头');
 });
 
+test('功能注册表：页面标记 ↔ 注册表一一对应（漏登记必红）', () => {
+  const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+  const views = [...new Set([...html.matchAll(/data-view="([^"]+)"/g)].map((m) => m[1]))];
+  const feats = [...new Set([...html.matchAll(/data-feature="([^"]+)"/g)].map((m) => m[1]))];
+  const ids = new Set(FEATURES.map((f) => f.id));
+  assert.equal(views.length, 9, '导航视图数量变了就同步本断言');
+  for (const v of views) assert.ok(ids.has(v), `页面导航 ${v} 没登记到 features.mjs`);
+  for (const f of feats) assert.ok(ids.has(f), `页面 data-feature="${f}" 没登记到 features.mjs`);
+  for (const f of ['board', 'summaries', 'ledger', 'hosts', 'project-memory', 'profile', 'mistakes', 'closeout']) {
+    assert.ok(feats.includes(f), `看板缺少 data-feature="${f}"`);
+  }
+});
+
+test('功能注册表：id 唯一、文档存在、状态枚举合法、构建不扫全库', () => {
+  const ids = FEATURES.map((f) => f.id);
+  assert.equal(new Set(ids).size, ids.length, '功能 id 不许重复');
+  for (const f of FEATURES) {
+    assert.ok(f.title && f.group && f.doc, `功能 ${f.id} 缺 title/group/doc`);
+    if (/^tool\/(PRD-|HOSTS\.md|MECHANISM\.md|ANTI-PATTERNS\.md)/.test(f.doc) || f.doc === 'convledger help') continue;   // 公开仓只发代码，契约文档不随发布提供
+    assert.ok(fs.existsSync(new URL(`../../${f.doc}`, import.meta.url)), `功能 ${f.id} 的文档不存在：${f.doc}`);
+    assert.ok(String(f.entry || '').startsWith('/app'), `功能 ${f.id} 的 entry 要落在 App 内`);
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-features-'));
+  const d = buildFeatures({ root });
+  const ENUM = new Set(['on', 'off', 'error', 'unavailable']);
+  for (const f of d.features) assert.ok(ENUM.has(f.status), `功能 ${f.id} 状态非法：${f.status}`);
+  assert.ok(d.tookMs < 100, `功能表构建 ${d.tookMs}ms，超过 100ms 说明在偷懒扫全库`);
+  assert.equal(d.features.find((f) => f.id === 'llm').status, 'off', '空配置下模型后端应为 off');
+});
+
+test('功能注册表：单项故障不连坐（error / unavailable 各自独立）', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-features-'));
+  const list = [
+    { id: 'ok', title: '正常', group: '测', entry: '/app', doc: '命令手册 ', state: () => ({ on: true, detail: 'a' }) },
+    { id: 'boom', title: '抛错', group: '测', entry: '/app', doc: '命令手册 ', state: () => { throw new Error('boom'); } },
+    { id: 'gone', title: '缺模块', group: '测', entry: '/app', doc: '命令手册 ', module: 'tool/src/__no_such_module__.mjs' },
+  ];
+  const d = buildFeatures({ root, features: list });
+  assert.equal(d.features.find((f) => f.id === 'ok').status, 'on');
+  assert.equal(d.features.find((f) => f.id === 'boom').status, 'error');
+  assert.equal(d.features.find((f) => f.id === 'gone').status, 'unavailable');
+});
+
+test('功能表接口：/features.json 存在且不走应用快照缓存', () => {
+  const src = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+  const at = src.indexOf("url === '/features.json'");
+  assert.ok(at > 0, 'hub 缺 /features.json 路由');
+  const block = src.slice(at, at + 400);
+  assert.match(block, /buildFeatures\(\{ root \}\)/);
+  assert.doesNotMatch(block, /refresh\./, '功能表不许走 refresh 快照缓存');
+});
+
+test('功能表：读失败标 error，不把损坏文件冒充默认开/0 条', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-features-bad-'));
+  const root = path.join(base, 'store');
+  fs.mkdirSync(root, { recursive: true });
+  let d = buildFeatures({ root });
+  assert.equal(d.features.find((f) => f.id === 'guards').status, 'on');
+  assert.match(d.features.find((f) => f.id === 'guards').detail, /0 条/, '缺摘要文件是合法 0 条');
+  assert.equal(d.features.find((f) => f.id === 'mistakes').status, 'on');
+  assert.match(d.features.find((f) => f.id === 'mistakes').detail, /无待补/);
+
+  fs.writeFileSync(path.join(root, 'guards-summary.json'), '{坏');
+  fs.writeFileSync(mistakesSummaryFile(root), '{坏');
+  fs.writeFileSync(path.join(root, 'llm.json'), '{坏');
+  d = buildFeatures({ root });
+  assert.equal(d.features.find((f) => f.id === 'guards').status, 'error', '守卫摘要读坏要报 error');
+  assert.match(d.features.find((f) => f.id === 'guards').detail, /读不出来/);
+  assert.equal(d.features.find((f) => f.id === 'mistakes').status, 'error', '错题摘要读坏要报 error');
+  assert.equal(d.features.find((f) => f.id === 'llm').status, 'error', '模型配置读坏不能显示未接入');
+
+  fs.writeFileSync(path.join(root, 'prefs.json'), '{坏');
+  d = buildFeatures({ root });
+  for (const id of ['ledger', 'summaries', 'closeout', 'profile', 'guards', 'mistakes']) {
+    const f = d.features.find((x) => x.id === id);
+    assert.equal(f.status, 'error', `${id} 在 prefs.json 损坏时要标 error`);
+    assert.match(f.detail, /prefs\.json/);
+  }
+  assert.equal(d.features.find((f) => f.id === 'project-context').status, 'on', '档位损坏不连坐无关项');
+});
+
+test('功能表：数据依赖项登记模块，缺模块即 unavailable', () => {
+  for (const [id, mod] of [['phases', 'tool/src/phases.mjs'], ['chapters', 'tool/src/chapters.mjs'], ['export', 'tool/src/export.mjs'], ['project-memory', 'tool/src/memories.mjs'], ['worker', 'tool/src/closeout-auto.mjs']]) {
+    assert.equal(FEATURES.find((f) => f.id === id).module, mod, `${id} 要登记模块可用性`);
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-features-mod-'));
+  const list = FEATURES.map((f) => (f.id === 'phases' ? { ...f, module: 'tool/src/__no_such_module__.mjs' } : f));
+  const d = buildFeatures({ root, features: list });
+  assert.equal(d.features.find((f) => f.id === 'phases').status, 'unavailable');
+  assert.equal(d.features.find((f) => f.id === 'chapters').status, 'on', '单项缺模块不连坐');
+});
+
+test('错题摘要：缺文件是合法空，读坏要能报失败', () => {
+  const root = guardRoot();
+  assert.equal(readSummaryResult(root).ok, true);
+  fs.writeFileSync(mistakesSummaryFile(root), '{坏');
+  const bad = readSummaryResult(root);
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /读不出来/);
+  fs.writeFileSync(mistakesSummaryFile(root), JSON.stringify({ schema: 'wrong' }));
+  assert.equal(readSummaryResult(root).ok, false, 'schema 不对也算读失败');
+  fs.writeFileSync(mistakesSummaryFile(root), JSON.stringify({ schema: 'convledger-mistakes-summary/1', fp: {}, totals: {}, updatedAt: null }));
+  assert.equal(readSummaryResult(root).ok, false, '缺 recent 属于格式不对');
+  assert.deepEqual(readSummary(root).recent, [], 'readSummary 要回落到完整空摘要，别让 status.json 的 recent.slice 崩掉');
+});
+
+const guardRoot = () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-guard-'));
+  const root = path.join(base, 'store');
+  fs.mkdirSync(root, { recursive: true });
+  return root;
+};
+const utf8Guard = () => ({
+  title: 'UTF-8 读 GBK 文本',
+  fix: '先探测编码；GBK 按 GBK 读或 iconv 转换后再处理；写入统一 UTF-8',
+  when: { tools: ['Bash'], commandPatterns: ['Get-Content(?!.*-Encoding)'] },
+  symptom: { patterns: ['UnicodeDecodeError', '\\uFFFD', 'illegal byte sequence'] },
+  anchors: [{ session: 's1', seg: 'S001', hash: 'h1' }],
+});
+
+test('错误守卫：闸门拒绝空话与无匹配，签名去重、锚点必带', () => {
+  const root = guardRoot();
+  const key = 'p-aaaaaaaaaaaa';
+  const bad = putGuards(root, key, [{ title: '乱码', fix: '小心一点', when: { keywords: ['乱码'] } }]);
+  assert.equal(bad.ok, false, '只有关键词 + 空话的条目要被闸门拦住');
+  assert.ok(bad.errors.length >= 1);
+  const noAnchor = putGuards(root, key, [{ ...utf8Guard(), anchors: [] }]);
+  assert.equal(noAnchor.ok, false, '模型写的守卫必须带锚点');
+  const r1 = putGuards(root, key, [utf8Guard()]);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.added.length, 1);
+  assert.match(r1.added[0], /^G\d{3}$/);
+  const r2 = putGuards(root, key, [utf8Guard()]);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.added.length, 0, '同签名不能重复新增');
+  assert.equal(r2.revised.length, 1);
+  assert.equal(readGuards(root, key).entries.length, 1);
+});
+
+test('错误守卫：pre 按工具/命令命中，post 还要命中症状，无关不误报', () => {
+  const root = guardRoot();
+  const key = 'p-bbbbbbbbbbbb';
+  putGuards(root, key, [utf8Guard()]);
+  const entries = readGuards(root, key).entries;
+  assert.equal(matchGuards(entries, { tool: 'Bash', command: 'Get-Content a.txt' }, { mode: 'pre' }).length, 1);
+  assert.equal(matchGuards(entries, { tool: 'Bash', command: 'Get-Content -Encoding UTF8 a.txt' }, { mode: 'pre' }).length, 0, '显式带编码的命令不该提示');
+  assert.equal(matchGuards(entries, { tool: 'Bash', command: 'Get-Content a.txt', text: 'all good' }, { mode: 'post' }).length, 0);
+  assert.equal(matchGuards(entries, { tool: 'Bash', command: 'Get-Content a.txt', text: 'UnicodeDecodeError: bad' }, { mode: 'post' }).length, 1);
+  assert.equal(matchGuards(entries, { tool: 'Write', path: 'a.txt', text: 'UnicodeDecodeError' }, { mode: 'post' }).length, 0, '工具不符时不误报');
+});
+
+test('错误守卫：独立表，不改其它账本，坏文件拒绝覆盖', () => {
+  const root = guardRoot();
+  const key = 'p-cccccccccccc';
+  const sid = 's1';
+  fs.mkdirSync(path.join(root, sid), { recursive: true });
+  const names = ['summaries.json', 'phases.json', 'claims.json', 'memories.json'];
+  const before = {};
+  for (const f of names) { fs.writeFileSync(path.join(root, sid, f), `{"marker":"${f}"}`); before[f] = fs.readFileSync(path.join(root, sid, f), 'utf8'); }
+  putGuards(root, key, [utf8Guard()]);
+  for (const f of names) assert.equal(fs.readFileSync(path.join(root, sid, f), 'utf8'), before[f], `守卫写坏了 ${f}`);
+  assert.equal(readGuardSummary(root).active, 1, '摘要要跟着写操作刷新');
+  fs.writeFileSync(guardsFile(root, key), '{bad json');
+  const r = putGuards(root, key, [utf8Guard()]);
+  assert.equal(r.ok, false);
+  assert.match(fs.readFileSync(guardsFile(root, key), 'utf8'), /bad json/, '坏文件不许被静默覆盖');
+});
+
+test('错误守卫：同签名 ≥2 个项目才晋升到用户表', () => {
+  const root = guardRoot();
+  const a = 'p-dddddddddddd';
+  const b = 'p-eeeeeeeeeeee';
+  putGuards(root, a, [utf8Guard()]);
+  assert.equal(promoteGuard(root, a, 'G001').ok, false, '单项目不许晋升');
+  putGuards(root, b, [utf8Guard()]);
+  const r = promoteGuard(root, a, 'G001');
+  assert.equal(r.ok, true);
+  assert.ok(r.sources.length >= 2);
+  const userEntries = readUserGuards(root).entries;
+  assert.equal(userEntries.length, 1);
+  assert.match(userEntries[0].id, /^G\d{3}$/, '晋升后的用户守卫也要有 id');
+  recordHit(root, a, userEntries[0].id, { scope: 'user', avoided: true });
+  assert.equal(readUserGuards(root).entries[0].avoided, 1, '用户表守卫也要能计采纳');
+});
+
+test('错误守卫：机器级开关与看板状态', () => {
+  const root = guardRoot();
+  assert.equal(readPrefs(root).guards, 'auto', '守卫默认自动');
+  writePrefs(root, { guards: 'off' });
+  assert.equal(readPrefs(root).guards, 'off');
+  assert.equal(resolvePrefs(root).guards, 'off');
+  writePrefs(root, { guards: 'auto' });
+  putGuards(root, 'p-ffffffffffff', [utf8Guard()]);
+  const g = buildFeatures({ root }).features.find((f) => f.id === 'guards');
+  assert.equal(g.status, 'on');
+  assert.match(g.detail, /1 条/);
+  const cliFile = fileURLToPath(new URL('../bin/convledger.mjs', import.meta.url));
+  execFileSync(process.execPath, [cliFile, 'prefs', '--guards', 'off', '--store', root], { encoding: 'utf8' });
+  assert.equal(readPrefs(root).guards, 'off', 'CLI 要能写机器级守卫开关');
+  let threw = false;
+  try { execFileSync(process.execPath, [cliFile, 'prefs', '--guards', 'off', '--host', 'qoder', '--store', root], { encoding: 'utf8', stdio: 'pipe' }); }
+  catch { threw = true; }
+  assert.equal(threw, true, '--host 和 --guards 一起用要被拒');
+});
+
+test('错误守卫：CLI 命令面齐全（--put/--match/--report 等）', () => {
+  const src = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
+  assert.match(src, /cmd === 'guard'/);
+  for (const k of ['--put', '--retire', '--promote', '--hit', '--avoided', '--report', '--match']) {
+    assert.ok(src.includes(`convledger guard ${k}`), `CLI 帮助缺 guard ${k}`);
+  }
+});
+
+test('错误守卫：永久表合并、条件提醒、例外与误报停注', () => {
+  const root = guardRoot();
+  const a = 'p-111111111111';
+  const b = 'p-222222222222';
+  putGuards(root, a, [utf8Guard()]);
+  const perm = makePermanent(root, a, 'G001');
+  assert.equal(perm.ok, true);
+  const merged = readAllGuards(root, b);
+  assert.equal(merged.length, 1, '永久条目要在别的项目读到');
+  assert.equal(merged[0].scope, 'user');
+  const ctx = { tool: 'Bash', command: 'Get-Content a.txt', path: 'a.txt', text: 'UnicodeDecodeError: bad' };
+  assert.equal(matchGuards(merged, ctx, { mode: 'post' }).length, 1);
+  const prompt = guardPrompt(merged[0]);
+  assert.match(prompt, /改用/);
+  assert.match(prompt, /--feedback/);
+  assert.ok(tok(prompt) <= 150, `提醒 ${tok(prompt)} tok 超预算：${prompt}`);
+
+  recordHit(root, b, perm.id, { scope: 'user', session: 's1' });
+  recordHit(root, b, perm.id, { scope: 'user', session: 's2' });
+  let u = readUserGuards(root).entries[0];
+  assert.equal(u.candidatePermanent, true, '跨 2 个会话应标可升永久');
+  const fixed = feedbackGuard(root, b, perm.id, 'fixed', { session: 's2' });
+  assert.equal(fixed.entry.avoided, 1);
+  for (let i = 0; i < 3; i++) feedbackGuard(root, b, perm.id, 'not-applicable', { reason: '这个报错是预期的', ctx, session: 's2' });
+  u = readUserGuards(root).entries[0];
+  assert.equal(u.falsePositive, 3);
+  assert.equal(u.needsReview, true, '误报累计没停注');
+  assert.ok((u.exceptions ?? []).length >= 1, '误报没有留下例外');
+  assert.equal(matchGuards(readAllGuards(root, b), ctx, { mode: 'post' }).length, 0, '待裁决仍在注入');
+});
+
+test('错误守卫：本场景应如此写例外，之后不再提醒', () => {
+  const root = guardRoot();
+  const key = 'p-333333333333';
+  putGuards(root, key, [utf8Guard()]);
+  const ctx = { tool: 'Bash', command: 'Get-Content a.txt', path: 'a.txt', text: 'UnicodeDecodeError: bad' };
+  const r = feedbackGuard(root, key, 'G001', 'expected', { reason: '这个乱码是故意造的测试数据', ctx, session: 's1' });
+  assert.equal(r.ok, true);
+  assert.equal(r.entry.needsReview, false);
+  assert.ok(r.entry.exceptions.length >= 1);
+  assert.equal(matchGuards(readAllGuards(root, key), ctx, { mode: 'post' }).length, 0, '例外没压住守卫');
+});
+
+test('错误守卫：CLI --permanent / --feedback 可用', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-guard-cli-'));
+  const root = path.join(base, 'store');
+  fs.mkdirSync(root, { recursive: true });
+  const cwd = 'D:/fixture/guard-cli';
+  const key = projectKey(cwd);
+  const sid = 'sessGuardCLI01';
+  fs.mkdirSync(path.join(root, sid), { recursive: true });
+  fs.writeFileSync(path.join(root, sid, 'ledger.json'), JSON.stringify({ sessionId: sid, cwd, runner: 'qoder', segments: [], builtAt: new Date().toISOString() }));
+  putGuards(root, key, [utf8Guard()]);
+  const cliFile = fileURLToPath(new URL('../bin/convledger.mjs', import.meta.url));
+  const perm = execFileSync(process.execPath, [cliFile, 'guard', '--permanent', 'G001', '--project', key, '--store', root], { encoding: 'utf8' });
+  assert.match(perm, /永久·全项目生效/);
+  const list = JSON.parse(execFileSync(process.execPath, [cliFile, 'guard', '--json', '--project', key, '--store', root], { encoding: 'utf8' }));
+  assert.ok(list.entries.some((e) => e.scope === 'user' && e.permanent), 'CLI 列表没显示永久条目');
+  const fb = execFileSync(process.execPath, [cliFile, 'guard', '--feedback', 'G001', '--outcome', 'expected', '--reason', '这个乱码是测试数据', '--tool', 'Bash', '--path', 'a.txt', '--command', 'Get-Content a.txt', '--project', key, '--store', root], { encoding: 'utf8' });
+  assert.match(fb, /回执 expected/);
+  const m = execFileSync(process.execPath, [cliFile, 'guard', '--match', '--mode', 'post', '--tool', 'Bash', '--path', 'a.txt', '--command', 'Get-Content a.txt', '--text', 'UnicodeDecodeError bad', '--project', key, '--store', root], { encoding: 'utf8' });
+  assert.match(m, /没有命中/, '例外成立后 CLI 仍命中');
+});
+
+const mistakeRoot = () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-mistake-'));
+  const root = path.join(base, 'store');
+  fs.mkdirSync(root, { recursive: true });
+  return { base, root };
+};
+const qoderError = (over = {}) => ({
+  tool_name: 'Bash',
+  tool_input: { command: 'Get-Content a.txt' },
+  tool_response: { kind: 'completed', exitCode: 1, stdout: '', stderr: "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xd5 in position 0" },
+  ...over,
+});
+
+test('错题本：判错、预期非零、脱敏，不把文件内容当报错', () => {
+  const d = detectToolError(qoderError());
+  assert.equal(d.ok, true);
+  assert.equal(d.category, 'read_encoding');
+  assert.match(d.headline, /UnicodeDecodeError/);
+
+  const grep = detectToolError({
+    tool_name: 'Bash', tool_input: { command: 'grep -n foo a.txt' },
+    tool_response: { kind: 'completed', exitCode: 1, stdout: '', stderr: '' },
+  });
+  assert.equal(grep.ok, false, 'grep 没匹配退出 1 是预期，不该记成错误');
+  assert.equal(grep.expected, true);
+
+  const fine = detectToolError({
+    tool_name: 'Bash', tool_input: { command: 'cat a.txt' },
+    tool_response: { kind: 'completed', exitCode: 0, stdout: 'ok', stderr: '' },
+  });
+  assert.equal(fine.ok, false);
+
+  const body = detectToolError({
+    tool_name: 'read_file', tool_input: { path: 'a.txt' },
+    tool_response: { kind: 'completed', exitCode: 0, content: 'Error: 这段是文件正文，不是工具报错' },
+  });
+  assert.equal(body.ok, false, '成功读取的文件正文里出现 Error 不能当报错');
+
+  const web = detectToolError({
+    tool_name: 'WebFetch', tool_input: { url: 'https://example.com' },
+    tool_response: { bytes: 10, code: 200, codeText: 'OK', result: 'ok' },
+  });
+  assert.equal(web.ok, false, 'WebFetch 的 HTTP 200 不能当非零退出码');
+
+  const pw = detectToolError({
+    tool_name: 'mcp_call', tool_input: {},
+    tool_response: { is_error: true, content: '### Error\nError: Browser "chrome-for-testing" is not installed; Run `npx @playwright/mcp install-browser chrome-for-testing` to install' },
+  });
+  assert.equal(pw.ok, true);
+  assert.doesNotMatch(pw.headline, /^mcp_call：### Error/, 'headline 不能停在 ### Error');
+  assert.match(pw.hint, /install-browser chrome-for-testing/, '错误原文里的修复命令没被提取');
+
+  const secret = detectToolError({
+    tool_name: 'Bash', tool_input: { command: 'curl x' },
+    tool_response: { kind: 'completed', exitCode: 2, stderr: 'token=sk-abcdefghijk' },
+  });
+  assert.match(secret.excerpt, /<redacted>/);
+  assert.doesNotMatch(secret.excerpt, /sk-abcdefghijk/);
+});
+
+test('错题本：安全拦截单独归类、写人话，不把错误叙述当修法命令（2026-11-26 真机）', async () => {
+  const { extractHint, categoryOf, securityBlockedExplanation } = await import('../src/mistakes.mjs');
+  // 截图那条真机错误：旧正则从 "can run arbitrary code" 抓出 `arbitrary code (…)` 当命令
+  const text = 'Error: Command blocked for security: COM object instantiation can run arbitrary code (e.g. WScript.Shell)';
+  assert.equal(extractHint(text), null, '叙述里的 can run … 不是命令，不能当建议');
+  assert.equal(categoryOf({ command: 'PowerShell $sh = New-Object -ComObject WScript.Shell', text }), 'security_blocked');
+  const explain = securityBlockedExplanation({ tool: 'PowerShell', command: '', text });
+  assert.match(explain, /安全|拦截/);
+  assert.match(explain, /不是代码错误/);
+  assert.match(explain, /只读|放行/, '要说清怎么处理');
+  assert.doesNotMatch(explain, /arbitrary code \(e\.g\./, '人话说明不该复述那段错误原文当命令');
+
+  const d = detectToolError({
+    tool_name: 'PowerShell',
+    tool_input: { command: '$sh = New-Object -ComObject WScript.Shell $paths' },
+    tool_response: { is_error: true, content: text },
+  });
+  assert.equal(d.ok, true, '这类拦截仍要记录');
+  assert.equal(d.category, 'security_blocked');
+  assert.equal(d.hint, null, '不给假修法命令');
+  assert.match(d.headline, /安全拦截/);
+  assert.match(d.explanation, /不是代码错误/);
+
+  // 口径收窄：真错误不能被误归到安全拦截
+  assert.equal(categoryOf({ text: 'AssertionError: expected 1 but got 0' }), 'test_fail');
+  assert.equal(categoryOf({ text: 'ENOENT: no such file' }), 'missed_file');
+
+  // 落盘后 explanation 带得出来，hint 不会被补回
+  const { root } = mistakeRoot();
+  const r = recordMistake(root, 'p-sec', { ...d, tool: 'PowerShell' });
+  const rows = readMistakes(root, 'p-sec').rows;
+  const row = rows.find((x) => x.id === r.id);
+  assert.equal(row.category, 'security_blocked');
+  assert.equal(row.hint, null);
+  assert.match(row.explanation, /不是代码错误/);
+
+  // 真正的 Run `cmd` 仍要能提取（不能为了修这个 bug 把有用建议全砍掉）
+  assert.match(extractHint('安装浏览器；Run `npx @playwright/mcp install-browser chrome`'), /install-browser/);
+  assert.equal(extractHint('You can run arbitrary code here'), null);
+});
+
+test('错题本：同指纹只追加一次，重复只加次数，摘要跟着涨', () => {
+  const { root } = mistakeRoot();
+  const key = 'p-aaaaaaaaaaaa';
+  const d = detectToolError(qoderError());
+  const r1 = recordMistake(root, key, { ...d, session: 'sess00000001', host: 'qoder' });
+  const r2 = recordMistake(root, key, { ...d, session: 'sess00000001', host: 'qoder' });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.added, true);
+  assert.equal(r2.added, false);
+  assert.equal(r2.entry.occurrences, 2);
+  assert.equal(fs.readFileSync(mistakesFile(root, key), 'utf8').trim().split('\n').length, 1, '重复错题不许追加行');
+  const rows = readMistakes(root, key);
+  assert.equal(rows.total, 1);
+  assert.equal(rows.rows[0].occurrences, 2);
+  const s = readSummary(root);
+  assert.equal(s.totals.pending, 1);
+  assert.equal(s.fp[`${key}:${rows.rows[0].fingerprint}`].occurrences, 2);
+
+  const d2 = detectToolError(qoderError({ tool_input: { command: 'Get-Content b.txt' }, tool_response: { kind: 'completed', exitCode: 1, stderr: 'ENOENT: no such file or directory' } }));
+  const r3 = recordMistake(root, key, { ...d2, session: 'sess00000002' });
+  assert.equal(r3.added, true);
+  assert.equal(readMistakes(root, key).total, 2, '同工具同路径但不同错误要分开记');
+});
+
+test('错题本：忽略/解决不改原文，且不碰其它账本表', () => {
+  const { root } = mistakeRoot();
+  const key = 'p-bbbbbbbbbbbb';
+  const sid = 'sess00000003';
+  fs.mkdirSync(path.join(root, sid), { recursive: true });
+  const names = ['summaries.json', 'phases.json', 'claims.json', 'memories.json'];
+  const before = {};
+  for (const f of names) { fs.writeFileSync(path.join(root, sid, f), `{"marker":"${f}"}`); before[f] = fs.readFileSync(path.join(root, sid, f), 'utf8'); }
+  const d = detectToolError(qoderError());
+  const r = recordMistake(root, key, { ...d, session: sid });
+  assert.equal(r.ok, true);
+  for (const f of names) assert.equal(fs.readFileSync(path.join(root, sid, f), 'utf8'), before[f], `错题写坏了 ${f}`);
+  const ignored = setMistakeStatus(root, key, r.id, 'ignored');
+  assert.equal(ignored.ok, true);
+  assert.equal(readMistakes(root, key).total, 0, '默认不列已忽略');
+  assert.equal(readMistakes(root, key, { all: true }).total, 1);
+  assert.equal(readSummary(root).totals.ignored, 1);
+  assert.equal(readSummary(root).totals.pending, 0);
+  const resolved = setMistakeStatus(root, key, r.id, 'resolved', { by: 'auto', fix: { tool: 'Read', command: 'cat a.txt' } });
+  assert.equal(resolved.ok, true);
+  const row = readMistakes(root, key, { all: true }).rows[0];
+  assert.equal(row.status, 'resolved');
+  assert.equal(row.fix.command, 'cat a.txt', '自动解决的修法没存回错题');
+  assert.equal(row.resolvedBy, 'auto');
+  feedbackMistake(root, key, r.id, 'injected');
+  feedbackMistake(root, key, r.id, 'avoided');
+  const fed = readMistakes(root, key, { all: true }).rows[0];
+  assert.equal(fed.injected, 1, '召回注入计数没记');
+  assert.equal(fed.avoided, 1, '已避开计数没记');
+});
+
+test('错题本：已绕过的错题根治后从错题本移除', () => {
+  const { root } = mistakeRoot();
+  const key = projectKey('D:/fixture/root-fix');
+  const d = detectToolError(qoderError());
+  const r = recordMistake(root, key, { ...d, session: 's1' });
+  setMistakeStatus(root, key, r.id, 'resolved', {
+    by: 'workaround',
+    fix: { type: 'workaround', tool: 'mcp_call', command: 'mcp__browser-use__evaluate_script', note: '后续改用 browser-use' },
+  });
+  const out = rootFixMistake(root, key, r.id, { note: '安装 chrome-for-testing' });
+  assert.equal(out.ok, true, out.errors?.join(';'));
+  assert.equal(readMistakes(root, key, { all: true }).total, 0, '根治后仍留在错题本');
+  assert.ok(fs.existsSync(out.archive), '根治移除没有留审计副本');
+  const again = recordMistake(root, key, { ...d, session: 's2' });
+  assert.equal(again.added, true, '根治后同类错误应作为新错题重新记录');
+  const rows = readMistakes(root, key, { all: true }).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'raw');
+});
+
+test('错题本：CLI 能手动记、能列、能给摘要', () => {
+  const { base, root } = mistakeRoot();
+  const cwd = 'D:/fixture/mistake-cli';
+  const key = projectKey(cwd);
+  const sid = 'sessCLI000001';
+  fs.mkdirSync(path.join(root, sid), { recursive: true });
+  fs.writeFileSync(path.join(root, sid, 'ledger.json'), JSON.stringify({ sessionId: sid, cwd, runner: 'qoder', segments: [], builtAt: new Date().toISOString() }));
+  const pdir = path.join(base, 'projects', key);
+  fs.mkdirSync(pdir, { recursive: true });
+  fs.writeFileSync(path.join(pdir, 'project.json'), JSON.stringify({ schema: 'convledger-project/1', key, name: 'fixture', root: cwd }));
+  const cliFile = fileURLToPath(new URL('../bin/convledger.mjs', import.meta.url));
+  const payload = JSON.stringify({ entries: [{ session: 'sess00000004', tool: 'Bash', command: 'cat a.txt', category: 'tool_error', excerpt: 'ENOENT: no such file or directory', headline: 'ENOENT' }] });
+  const rec = JSON.parse(execFileSync(process.execPath, [cliFile, 'mistake', '--record', '-', '--project', key, '--store', root, '--json'], { input: payload, encoding: 'utf8' }));
+  assert.equal(rec.ok, true);
+  assert.deepEqual(rec.added, ['M001']);
+  const list = JSON.parse(execFileSync(process.execPath, [cliFile, 'mistake', '--json', '--project', key, '--store', root], { encoding: 'utf8' }));
+  assert.equal(list.total, 1);
+  assert.equal(list.entries[0].id, 'M001');
+  const sum = JSON.parse(execFileSync(process.execPath, [cliFile, 'mistake', '--stats', '--json', '--store', root], { encoding: 'utf8' }));
+  assert.equal(sum.summary.totals.pending, 1);
+});
+
+test('错题本：hook PostToolUse 自动采集，guards=off 时零写入', () => {
+  const { base, root } = mistakeRoot();
+  const env = {
+    ...process.env, CONVLEDGER_HOOK_STORE: root, CONVLEDGER_HOOK_LOG: path.join(base, 'log.jsonl'),
+    QODER_CONFIG_DIR: path.join(base, 'noqoder'), WORKBUDDY_CONFIG_DIR: path.join(base, 'nowb'),
+  };
+  const cwd = 'D:/fixture/mistake-hook';
+  const key = projectKey(cwd);
+  const run = (payload) => spawnSync(process.execPath, ['hooks/ledger-brief.mjs', '--origin', 'host'], {
+    cwd: tools, encoding: 'utf8', env, input: JSON.stringify(payload),
+  });
+  const first = run({ hook_event_name: 'PostToolUse', session_id: 'sessHook000001', cwd, ...qoderError() });
+  assert.equal(first.status, 0, first.stderr);
+  assert.ok(fs.existsSync(mistakesFile(root, key)), 'hook 没写错题');
+  assert.equal(readMistakes(root, key).total, 1);
+
+  fs.writeFileSync(path.join(root, 'prefs.json'), JSON.stringify({ schema: 'convledger-prefs/1', guards: 'off' }));
+  const second = run({ hook_event_name: 'PostToolUse', session_id: 'sessHook000002', cwd, tool_name: 'Bash', tool_input: { command: 'cat b.txt' }, tool_response: { kind: 'completed', exitCode: 1, stderr: 'ENOENT: no such file or directory' } });
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(readMistakes(root, key, { all: true }).total, 1, 'off 时不许再写');
+});
+
+test('错题采集：Qoder 默认注册 PostToolUse，其它宿主不默认，--remove 摘干净', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-mistake-inst-'));
+  const qdir = path.join(base, 'qoder');
+  fs.mkdirSync(qdir);
+  fs.writeFileSync(path.join(qdir, 'settings.json'), '{}');
+  const env = { ...process.env, QODER_CONFIG_DIR: qdir, WORKBUDDY_CONFIG_DIR: path.join(base, 'nowb'), CLAUDE_CONFIG_DIR: path.join(base, 'nocl') };
+  const run = (args) => spawnSync(process.execPath, ['hooks/install.mjs', ...args], { cwd: tools, encoding: 'utf8', env });
+  const q = run(['--client', 'qoder']);
+  assert.equal(q.status, 0, q.stdout + q.stderr);
+  let s = JSON.parse(fs.readFileSync(path.join(qdir, 'settings.json'), 'utf8'));
+  const rows = (s.hooks.PostToolUse || []).flatMap((d) => d.hooks || []);
+  assert.ok(rows.some((h) => /ledger-brief\.mjs/.test(h.args?.join(' ') || '') && /--origin/.test(h.args?.join(' ') || '')), 'Qoder 没注册错题采集 PostToolUse');
+  const rm = run(['--client', 'qoder', '--remove']);
+  assert.equal(rm.status, 0, rm.stdout + rm.stderr);
+  s = JSON.parse(fs.readFileSync(path.join(qdir, 'settings.json'), 'utf8'));
+  assert.ok(!s.hooks || !s.hooks.PostToolUse, '--remove 没把 PostToolUse 摘干净');
+
+  const cdir = path.join(base, 'claude');
+  fs.mkdirSync(cdir);
+  fs.writeFileSync(path.join(cdir, 'settings.json'), '{}');
+  const c = spawnSync(process.execPath, ['hooks/install.mjs', '--client', 'claude-code'], {
+    cwd: tools, encoding: 'utf8', env: { ...env, CLAUDE_CONFIG_DIR: cdir },
+  });
+  assert.equal(c.status, 0, c.stdout + c.stderr);
+  const cl = JSON.parse(fs.readFileSync(path.join(cdir, 'settings.json'), 'utf8'));
+  assert.ok(!cl.hooks?.PostToolUse, '未取证宿主不许默认开 PostToolUse');
+});
+
+test('错题本：Stop 扫 transcript 只捞失败、跳过预期非零，同 tool_use_id 不重复', () => {
+  const now = Date.now();
+  const ts = (d) => new Date(now - d).toISOString();
+  const toolUse = (id, command) => JSON.stringify({ type: 'assistant', timestamp: ts(3000), sessionId: 'sessScan00001', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  const result = (id, content, extra = {}) => JSON.stringify({
+    type: 'user', timestamp: ts(1000), sessionId: 'sessScan00001',
+    message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content }] },
+    toolUseResult: { exitCode: 1, ...extra },
+  });
+  const raw = [
+    toolUse('t1', 'node -e fail'),
+    result('t1', 'Exit code 3\nBOOM-FAIL', { exitCode: 3, stdout: 'BOOM-FAIL', stderr: 'BOOM-FAIL', isError: true }),
+    toolUse('t2', 'grep -n x a.txt'),
+    result('t2', 'Exit code 1', { exitCode: 1 }),
+    toolUse('t3', 'echo ok'),
+    JSON.stringify({ type: 'user', timestamp: ts(500), message: { content: [{ type: 'tool_result', tool_use_id: 't3', content: 'ok' }] }, toolUseResult: { exitCode: 0 } }),
+    toolUse('t4', 'cd D:/repo && grep -n x a.txt | head -3'),
+    result('t4', 'Exit code 1'),
+  ].join('\n');
+  const found = scanTranscriptErrors(raw, { since: now - 60 * 1000 });
+  assert.equal(found.length, 1, '只该捞真实失败，grep 预期非零与成功都要跳过');
+  assert.equal(found[0].toolUseId, 't1');
+  assert.match(found[0].excerpt, /BOOM-FAIL/);
+});
+
+test('错题本：Stop hook 兜底采集失败，第二次 Stop 不重复', () => {
+  const { base, root } = mistakeRoot();
+  const cwd = 'D:/fixture/mistake-stop';
+  const key = projectKey(cwd);
+  const sid = 'sessStop000001';
+  const now = new Date().toISOString();
+  const trunc = path.join(base, 'transcript.jsonl');
+  fs.writeFileSync(trunc, [
+    JSON.stringify({ type: 'assistant', timestamp: now, sessionId: sid, message: { content: [{ type: 'tool_use', id: 'tc1', name: 'Bash', input: { command: 'node -e fail' } }] } }),
+    JSON.stringify({ type: 'user', timestamp: now, sessionId: sid, message: { content: [{ type: 'tool_result', tool_use_id: 'tc1', is_error: true, content: 'Exit code 2\nSTOP-SCAN-FAIL' }] }, toolUseResult: { exitCode: 2, stdout: 'STOP-SCAN-FAIL', stderr: 'STOP-SCAN-FAIL', isError: true } }),
+  ].join('\n') + '\n');
+  const env = {
+    ...process.env, CONVLEDGER_HOOK_STORE: root, CONVLEDGER_HOOK_LOG: path.join(base, 'log.jsonl'),
+    QODER_CONFIG_DIR: path.join(base, 'noqoder'), WORKBUDDY_CONFIG_DIR: path.join(base, 'nowb'),
+  };
+  const stop = () => spawnSync(process.execPath, ['hooks/ledger-brief.mjs', '--origin', 'host'], {
+    cwd: tools, encoding: 'utf8', env,
+    input: JSON.stringify({ hook_event_name: 'Stop', session_id: sid, cwd, transcript_path: trunc, stop_hook_active: false }),
+  });
+  const a = stop();
+  assert.equal(a.status, 0, a.stderr);
+  assert.equal(readMistakes(root, key).total, 1, 'Stop 没把失败捞进错题本');
+  const b = stop();
+  assert.equal(b.status, 0, b.stderr);
+  assert.equal(readMistakes(root, key, { all: true }).total, 1, '第二次 Stop 重复记了同一条');
+  assert.equal(readMistakes(root, key).rows[0].occurrences, 1, '同一 tool_use_id 不许把次数加两次');
+});
+
+test('错题本：后续 Stop 会把后来出现的修法补回旧欠项', () => {
+  const { base, root } = mistakeRoot();
+  const cwd = 'D:/fixture/mistake-backfill';
+  const key = projectKey(cwd);
+  const sid = 'sessBackfill01';
+  const now = new Date().toISOString();
+  const trunc = path.join(base, 'backfill.jsonl');
+  const fail = [
+    JSON.stringify({ type: 'assistant', timestamp: now, sessionId: sid, message: { content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: "python - <<'PY'\nfrom pathlib import Path\np=Path('tool/src/mistakes.mjs')\np.write_text('x')\nPY" } }] } }),
+    JSON.stringify({ type: 'user', timestamp: now, sessionId: sid, message: { content: [{ type: 'tool_result', tool_use_id: 'b1', is_error: true, content: 'AssertionError' }] }, toolUseResult: { exitCode: 1, stderr: 'AssertionError', isError: true } }),
+  ].join('\n') + '\n';
+  fs.writeFileSync(trunc, fail);
+  const env = {
+    ...process.env, CONVLEDGER_HOOK_STORE: root, CONVLEDGER_HOOK_LOG: path.join(base, 'log.jsonl'),
+    QODER_CONFIG_DIR: path.join(base, 'noqoder'), WORKBUDDY_CONFIG_DIR: path.join(base, 'nowb'),
+  };
+  const stop = () => spawnSync(process.execPath, ['hooks/ledger-brief.mjs', '--origin', 'host'], {
+    cwd: tools, encoding: 'utf8', env,
+    input: JSON.stringify({ hook_event_name: 'Stop', session_id: sid, cwd, transcript_path: trunc, stop_hook_active: false }),
+  });
+  const a = stop();
+  assert.equal(a.status, 0, a.stderr);
+  assert.equal(readMistakes(root, key).rows[0].status, 'raw', '第一次 Stop 应先是待补修法');
+
+  const fixLines = [
+    JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), sessionId: sid, message: { content: [{ type: 'tool_use', id: 'b2', name: 'Edit', input: { file_path: 'D:/fixture/tool/src/mistakes.mjs' } }] } }),
+    JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), sessionId: sid, message: { content: [{ type: 'tool_result', tool_use_id: 'b2', content: 'ok' }] }, toolUseResult: { exitCode: 0, stdout: 'ok', isError: false } }),
+  ].join('\n') + '\n';
+  fs.appendFileSync(trunc, fixLines);
+  const b = stop();
+  assert.equal(b.status, 0, b.stderr);
+  const row = readMistakes(root, key, { all: true }).rows[0];
+  assert.equal(row.status, 'resolved', '第二次 Stop 没把旧欠项补成已解决');
+  assert.equal(row.fix?.tool, 'Edit');
+  assert.match(row.fix?.note || '', /Edit/);
+});
+
+test('错题本：根治命令执行成功后自动移出错题本', () => {
+  const { base, root } = mistakeRoot();
+  const cwd = 'D:/fixture/root-fix-auto';
+  const key = projectKey(cwd);
+  const sid = 'sessRootFixAuto01';
+  const hint = 'npx @playwright/mcp install-browser chrome-for-testing';
+  const made = recordMistake(root, key, {
+    session: sid, tool: 'mcp_call', category: 'capability_missing',
+    excerpt: `Error: Browser "chrome-for-testing" is not installed; Run \`${hint}\` to install`,
+    hint, headline: 'Browser "chrome-for-testing" is not installed',
+  });
+  setMistakeStatus(root, key, made.id, 'resolved', {
+    by: 'workaround',
+    fix: { type: 'workaround', tool: 'mcp_call', command: 'mcp__browser-use__evaluate_script', note: '后续改用' },
+  });
+  const trunc = path.join(base, 'root-fix.jsonl');
+  const ts = new Date().toISOString();
+  fs.writeFileSync(trunc, [
+    JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { content: [{ type: 'tool_use', id: 'rf1', name: 'Bash', input: { command: hint } }] } }),
+    JSON.stringify({ type: 'user', timestamp: ts, sessionId: sid, message: { content: [{ type: 'tool_result', tool_use_id: 'rf1', content: 'ok' }] }, toolUseResult: { exitCode: 0, stdout: 'ok', isError: false } }),
+  ].join('\n') + '\n');
+  const env = {
+    ...process.env, CONVLEDGER_HOOK_STORE: root, CONVLEDGER_HOOK_LOG: path.join(base, 'log.jsonl'),
+    QODER_CONFIG_DIR: path.join(base, 'noqoder'), WORKBUDDY_CONFIG_DIR: path.join(base, 'nowb'),
+  };
+  const r = spawnSync(process.execPath, ['hooks/ledger-brief.mjs', '--origin', 'host'], {
+    cwd: tools, encoding: 'utf8', env,
+    input: JSON.stringify({ hook_event_name: 'Stop', session_id: sid, cwd, transcript_path: trunc, stop_hook_active: false }),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readMistakes(root, key, { all: true }).total, 0, '根治命令成功后错题没被移出');
+});
+
+test('错题本：Stop 命中守卫时当轮提醒，10 分钟去重', () => {
+  const { base, root } = mistakeRoot();
+  const cwd = 'D:/fixture/guard-stop';
+  const key = projectKey(cwd);
+  const sid = 'sessGuardStop01';
+  putGuards(root, key, [utf8Guard()]);
+  const trunc = path.join(base, 'guard-transcript.jsonl');
+  const errLines = (id, text) => {
+    const ts = new Date().toISOString();
+    return [
+      JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'Get-Content a.txt' } }] } }),
+      JSON.stringify({ type: 'user', timestamp: ts, sessionId: sid, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: text }] }, toolUseResult: { exitCode: 1, stdout: text, stderr: text, isError: true } }),
+    ].join('\n') + '\n';
+  };
+  fs.writeFileSync(trunc, errLines('tg1', 'UnicodeDecodeError: bad'));
+  const env = {
+    ...process.env, CONVLEDGER_HOOK_STORE: root, CONVLEDGER_HOOK_LOG: path.join(base, 'log.jsonl'),
+    QODER_CONFIG_DIR: path.join(base, 'noqoder'), WORKBUDDY_CONFIG_DIR: path.join(base, 'nowb'),
+  };
+  const stop = () => spawnSync(process.execPath, ['hooks/ledger-brief.mjs', '--origin', 'host'], {
+    cwd: tools, encoding: 'utf8', env,
+    input: JSON.stringify({ hook_event_name: 'Stop', session_id: sid, cwd, transcript_path: trunc, stop_hook_active: false }),
+  });
+  const a = stop();
+  assert.equal(a.status, 0, a.stderr);
+  const out = JSON.parse(a.stdout);
+  assert.equal(out.decision, 'block', '命中守卫没有当轮提醒');
+  assert.match(out.reason, /G001/);
+  assert.match(out.reason, /改用/);
+  assert.equal(readGuards(root, key).entries[0].hits, 1);
+
+  fs.appendFileSync(trunc, errLines('tg2', 'UnicodeDecodeError: other'));
+  const b = stop();
+  assert.equal(b.status, 0, b.stderr);
+  assert.ok(!/decision/.test(b.stdout), '10 分钟内同一守卫重复提醒');
+  assert.equal(readGuards(root, key).entries[0].hits, 1, '去重时不该再加命中');
+});
+
+test('错题本：失败→成功配对生成守卫，下一次同类错误当轮提醒', () => {
+  const { base, root } = mistakeRoot();
+  const cwd = 'D:/fixture/pair-stop';
+  const key = projectKey(cwd);
+  const sid = 'sessPair00001';
+  const t0 = new Date(Date.now() - 60 * 1000).toISOString();
+  fs.mkdirSync(path.join(root, sid), { recursive: true });
+  fs.writeFileSync(path.join(root, sid, 'ledger.json'), JSON.stringify({
+    sessionId: sid, cwd, runner: 'qoder', builtAt: t0,
+    segments: [{ id: 'S001', tsFrom: t0, tsTo: new Date(Date.now() + 3600 * 1000).toISOString() }],
+  }));
+  const trunc = path.join(base, 'pair-transcript.jsonl');
+  const call = (id, cmd, at) => JSON.stringify({ type: 'assistant', timestamp: at, sessionId: sid, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: cmd } }] } });
+  const res = (id, at, content, extra) => JSON.stringify({
+    type: 'user', timestamp: at, sessionId: sid,
+    message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: !!extra.isError, content }] },
+    toolUseResult: { exitCode: extra.exitCode ?? 0, stdout: extra.stdout ?? '', stderr: extra.stderr ?? '', isError: !!extra.isError },
+  });
+  const atErr = new Date(Date.now() - 5000).toISOString();
+  const atFix = new Date(Date.now() - 4000).toISOString();
+  fs.writeFileSync(trunc, [
+    call('p1', 'Get-Content a.txt', atErr),
+    res('p1', atErr, 'UnicodeDecodeError: bad', { exitCode: 1, stderr: 'UnicodeDecodeError: bad', isError: true }),
+    call('p2', 'Get-Content -Encoding UTF8 a.txt', atFix),
+    res('p2', atFix, 'ok', { exitCode: 0 }),
+  ].join('\n') + '\n');
+  const env = {
+    ...process.env, CONVLEDGER_HOOK_STORE: root, CONVLEDGER_HOOK_LOG: path.join(base, 'log.jsonl'),
+    QODER_CONFIG_DIR: path.join(base, 'noqoder'), WORKBUDDY_CONFIG_DIR: path.join(base, 'nowb'),
+  };
+  const stop = () => spawnSync(process.execPath, ['hooks/ledger-brief.mjs', '--origin', 'host'], {
+    cwd: tools, encoding: 'utf8', env,
+    input: JSON.stringify({ hook_event_name: 'Stop', session_id: sid, cwd, transcript_path: trunc, stop_hook_active: false }),
+  });
+  const a = stop();
+  assert.equal(a.status, 0, a.stderr);
+  const gs = readGuards(root, key).entries;
+  assert.equal(gs.length, 1, '失败→成功配对没生成守卫');
+  assert.match(gs[0].useInstead.command, /-Encoding/);
+  assert.equal(gs[0].anchors[0].seg, 'S001', '守卫没挂到对应段');
+
+  const atErr2 = new Date().toISOString();
+  fs.appendFileSync(trunc, [
+    call('p3', 'Get-Content a.txt', atErr2),
+    res('p3', atErr2, 'UnicodeDecodeError: again', { exitCode: 1, stderr: 'UnicodeDecodeError: again', isError: true }),
+  ].join('\n') + '\n');
+  const b = stop();
+  assert.equal(b.status, 0, b.stderr);
+  const out = JSON.parse(b.stdout);
+  assert.equal(out.decision, 'block', '下一次同类错误没有当轮提醒');
+  assert.match(out.reason, /G001/);
+  assert.match(out.reason, /-Encoding/);
+});
+
+test('错题本：跨项目读取、功能表与页面标记齐全', () => {
+  const { base, root } = mistakeRoot();
+  const a = 'p-aaaaaaaaaaa1', b = 'p-bbbbbbbbbbb2';
+  for (const [key, name] of [[a, '甲项目'], [b, '乙项目']]) {
+    const dir = path.join(base, 'projects', key);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'project.json'), JSON.stringify({ schema: 'convledger-project/1', key, name, root: `D:/fixture/${key}` }));
+    const d = detectToolError(qoderError());
+    recordMistake(root, key, { ...d, session: `sess-${key}`, headline: `${name} 的错` });
+  }
+  const all = readAllMistakes(root, { all: true });
+  assert.equal(all.total, 2);
+  assert.ok(all.rows.some((r) => r.projectName === '甲项目'), '跨项目读取没带项目名');
+  const one = readAllMistakes(root, { all: true, project: a });
+  assert.equal(one.total, 1);
+  assert.equal(one.rows[0].project, a);
+
+  const mapSrc = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+  assert.match(mapSrc, /url === '\/mistakes\.json'/);
+  assert.match(mapSrc, /url === '\/mistakes\/action'/);
+  assert.match(mapSrc, /action === 'root-fix'/);
+  assert.match(mapSrc, /pending: ms\.totals\.pending/);
+  const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+  for (const marker of ['data-view="mistakes"', 'data-feature="mistakes"', 'id="alertbar"', 'id="gtoast"', 'id="mistakegroups"', 'id="prefGuards"']) {
+    assert.ok(html.includes(marker), `错题本页面缺 ${marker}`);
+  }
+  const app = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  for (const marker of ['renderMistakes', 'renderMistakeAlert', 'mistakeAction', 'mdot', 'mdetail', 'mfold', '已召回 ', 'root-fix', 'mrootcmd', 'copyCommand', '将此段命令复制给你的 Agent 执行']) {
+    assert.ok(app.includes(marker), `错题本脚本缺 ${marker}`);
+  }
+});
+
+test('错误守卫：同一错出现两种修法就停注，并列 fixVariants', () => {
+  const root = guardRoot();
+  const key = 'p-444444444444';
+  putGuards(root, key, [{ ...utf8Guard(), useInstead: { tool: 'Bash', command: 'iconv -f GBK -t UTF-8 a.txt' } }]);
+  const r = putGuards(root, key, [{ ...utf8Guard(), useInstead: { tool: 'Bash', command: 'Get-Content -Encoding GBK a.txt' } }]);
+  assert.equal(r.ok, true);
+  const e = readGuards(root, key).entries[0];
+  assert.equal(e.needsReview, true, '同指纹两种修法没停注');
+  assert.equal(e.fixVariants.length, 2, '两种修法没并列保存');
+  assert.equal(e.useInstead.command, 'iconv -f GBK -t UTF-8 a.txt', '原始修法被静默替换');
+  assert.equal(matchGuards(readGuards(root, key).entries, { tool: 'Bash', command: 'Get-Content a.txt', text: 'UnicodeDecodeError bad' }, { mode: 'post' }).length, 0, '待裁决还在注入');
+});
+
+test('错误守卫：错题本页能退役用户表守卫', () => {
+  const root = guardRoot();
+  const key = 'p-555555555555';
+  putGuards(root, key, [utf8Guard()]);
+  makePermanent(root, key, 'G001');
+  const r = retireAnyGuard(root, key, 'G001');
+  assert.equal(r.ok, true);
+  assert.equal(r.scope, 'user');
+  assert.equal(readUserGuards(root).entries[0].status, 'retired');
+  assert.equal(matchGuards(readAllGuards(root, key), { tool: 'Bash', command: 'Get-Content a.txt', text: 'UnicodeDecodeError bad' }, { mode: 'post' }).length, 0);
+});
+
+test('错题本：用户任务指令与压缩摘要不算用户纠正', () => {
+  const now = new Date().toISOString();
+  const msg = (text) => JSON.stringify({
+    type: 'user', timestamp: now, sessionId: 's1',
+    message: { role: 'user', content: [{ type: 'text', text }] },
+  });
+  const raw = [
+    msg('这个确实需要修改。比如我刚才给你发了一条消息，说需要修改哪些问题。虽然是我跟你说要修改的东西，但它本身并不属于错误，也不应该放在错题集里'),
+    msg('This session is being continued from a previous conversation that ran out of context. 不对，应该用 Read。'),
+    msg('<system-reminder data-role="user-context">\n不对，应该用 Read。\n</system-reminder>'),
+  ].join(String.fromCharCode(10));
+  assert.equal(scanTranscriptUserCorrections(raw, { since: 0 }).length, 0, '任务指令或压缩摘要被误记成用户纠正');
+});
+
+test('错题本：用户纠正能落账并生成用户守卫', () => {
+  const { base, root } = mistakeRoot();
+  const cwd = 'D:/fixture/user-correction';
+  const key = projectKey(cwd);
+  const sid = 'sessCorrection1';
+  const t0 = new Date(Date.now() - 60 * 1000).toISOString();
+  fs.mkdirSync(path.join(root, sid), { recursive: true });
+  fs.writeFileSync(path.join(root, sid, 'ledger.json'), JSON.stringify({
+    sessionId: sid, cwd, runner: 'qoder', builtAt: t0,
+    segments: [{ id: 'S001', tsFrom: t0, tsTo: new Date(Date.now() + 3600 * 1000).toISOString() }],
+  }));
+  const trunc = path.join(base, 'correction.jsonl');
+  const text = '不对，应该用 Read 读文件，以后都这样';
+  fs.writeFileSync(trunc, JSON.stringify({
+    type: 'user', timestamp: new Date().toISOString(), sessionId: sid,
+    message: { role: 'user', content: [{ type: 'text', text }] },
+  }) + '\n');
+  const found = scanTranscriptUserCorrections(fs.readFileSync(trunc, 'utf8'), { since: Date.now() - 60 * 1000 });
+  assert.equal(found.length, 1);
+  assert.equal(found[0].category, 'user_correction');
+
+  const env = {
+    ...process.env, CONVLEDGER_HOOK_STORE: root, CONVLEDGER_HOOK_LOG: path.join(base, 'log.jsonl'),
+    QODER_CONFIG_DIR: path.join(base, 'noqoder'), WORKBUDDY_CONFIG_DIR: path.join(base, 'nowb'),
+  };
+  const r = spawnSync(process.execPath, ['hooks/ledger-brief.mjs', '--origin', 'host'], {
+    cwd: tools, encoding: 'utf8', env,
+    input: JSON.stringify({ hook_event_name: 'Stop', session_id: sid, cwd, transcript_path: trunc, stop_hook_active: false }),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const rows = readMistakes(root, key, { all: true }).rows;
+  assert.ok(rows.some((x) => x.category === 'user_correction'), '用户纠正没进错题本');
+  const g = readGuards(root, key).entries[0];
+  assert.ok(g, '用户纠正没生成守卫');
+  assert.equal(g.basis, 'user');
+  assert.match(g.fix, /应该用 Read/);
+});
+
+test('错题本：无关命令不冒充修法', () => {
+  const now = new Date().toISOString();
+  const NL = String.fromCharCode(10);
+  const badCmd = ["cd D:/repo && python - <<'PY'", 'from pathlib import Path', "p=Path('tool/web/app.js')", 'print(p.read_text())', 'PY'].join(NL);
+  const raw = [
+    { type: 'assistant', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_use', id: 'x1', name: 'Bash', input: { command: badCmd } }] } },
+    { type: 'user', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_result', tool_use_id: 'x1', is_error: true, content: 'unexpected EOF while looking for matching quote' }] }, toolUseResult: { exitCode: 2, stderr: 'unexpected EOF while looking for matching quote', isError: true } },
+    { type: 'assistant', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_use', id: 'x2', name: 'Bash', input: { command: 'cd D:/repo && grep -n "renderMistakes" tool/web/app.js' } }] } },
+    { type: 'user', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_result', tool_use_id: 'x2', content: 'ok' }] }, toolUseResult: { exitCode: 0, stdout: 'ok', isError: false } },
+  ].map((x) => JSON.stringify(x)).join(NL);
+  const [row] = scanTranscriptErrors(raw, { since: 0 });
+  assert.equal(row.fixedBy, null, '无关的 grep 被误当成修法');
+  assert.equal(row.retriedBy, null);
+});
+
+test('意图账本：执行前记意图、核销、未核销的被 Stop 兜底（不漏记的根）', async () => {
+  const { recordIntent, finishIntent, pendingIntents, pruneIntents, intentKey } = await import('../src/intent.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'intent-selftest-'));
+  const t = Date.now();
+  const base = { toolRoot: root, session: 's1', runner: 'workbuddy', tool: 'Bash', command: 'curl https://github.com/x/y', cwd: '/p' };
+  assert.match(intentKey(base), /^i-[0-9a-f]{16}$/);
+  assert.equal(recordIntent({ ...base, now: t }).added, true);
+  assert.equal(recordIntent({ ...base, now: t + 100 }).added, false, '同键在途不重复');
+  assert.equal(pendingIntents({ toolRoot: root, now: t + 2000, graceMs: 1000 }).length, 1);
+  assert.equal(pendingIntents({ toolRoot: root, now: t + 500, graceMs: 1000 }).length, 0, '宽限期内不算');
+  assert.equal(finishIntent({ ...base, now: t + 3000, outcome: 'ok' }).changed, true);
+  assert.equal(pendingIntents({ toolRoot: root, now: t + 20000, graceMs: 1000 }).length, 0, '核销后不再算');
+  recordIntent({ toolRoot: root, now: t + 5000, session: 's1', tool: 'Bash', command: 'wget http://slow' });
+  const pend = pendingIntents({ toolRoot: root, now: t + 20000, graceMs: 1000 });
+  assert.equal(pend.length, 1, '没核销的算未返回结果');
+  assert.equal(pend[0].command, 'wget http://slow');
+  assert.equal(pendingIntents({ toolRoot: root, now: t + 20000, graceMs: 1000, sessions: ['other'] }).length, 0, '按会话过滤');
+  assert.equal(pruneIntents({ toolRoot: root, now: t + 20000 }).ok, true);
+});
+
+test('错题两类：可解/暂不可解派生 + 绕过召回文案带根治办法', async () => {
+  const { solveClassOf, mistakePrompt } = await import('../src/mistakes.mjs');
+  assert.equal(solveClassOf({ category: 'tool_error', status: 'raw' }), 'unsolved');
+  assert.equal(solveClassOf({ category: 'env_transient', status: 'raw' }), 'unsolved');
+  assert.equal(solveClassOf({ category: 'security_blocked', status: 'raw' }), 'unsolved');
+  assert.equal(solveClassOf({ status: 'resolved', fix: { type: 'workaround', command: '用国内源' } }), 'solvable');
+  assert.equal(solveClassOf({ status: 'raw', hint: 'Run `npm i`' }), 'solvable');
+  const p = mistakePrompt({ id: 'M9', fix: { type: 'workaround', command: '换国内镜像下载' }, hint: '配代理走直连', evidence: [] });
+  assert.match(p, /已绕过/);
+  assert.match(p, /换国内镜像下载/);
+  assert.match(p, /根治办法 配代理走直连/);
+  const p2 = mistakePrompt({ id: 'M10', fix: { type: 'workaround', command: '跳过这步' }, evidence: [] });
+  assert.match(p2, /根治办法还没写/);
+});
+
+test('错题本：echo 吞退出码的 git 推送失败仍要记下（真机回归）', async () => {
+  const { detectToolError, scanTranscriptErrors, echoedExitCode, looksLikeGitFailure } = await import('../src/mistakes.mjs');
+  const NL = String.fromCharCode(10);
+  const failOut = 'fatal: unable to access https://github.com/x/y.git/: CONNECT tunnel failed, response 502';
+  const echoCmd = 'git push origin main 2>&1; echo "PUSH EXIT=$?"';
+  const echoOut = `${failOut}${NL}PUSH EXIT=128`;
+
+  // 1) 退出码回显：从输出里读回真码
+  assert.equal(echoedExitCode({ stdout: echoOut, exitCode: 0 }), 128);
+  assert.equal(echoedExitCode({ stdout: 'ok', exitCode: 0 }), null);
+  assert.equal(looksLikeGitFailure(failOut), true);
+  assert.equal(looksLikeGitFailure('这行只是提到 fatal 这个词'), false);
+
+  // 2) 实时采集（PostToolUse）：exitCode=0 但输出有明确失败
+  const d = detectToolError({ tool_name: 'Bash', tool_input: { command: echoCmd }, tool_response: { kind: 'completed', exitCode: 0, stdout: echoOut, stderr: '' } });
+  assert.equal(d.ok, true, '推送失败不能被 exit 0 吞掉');
+  assert.equal(d.category, 'env_transient', 'git 网络失败属瞬态，不催修法');
+
+  // 3) Stop 补捞：同样形状要能扫出
+  const transcript = [
+    { type: 'assistant', sessionId: 's1', timestamp: new Date().toISOString(), message: { content: [{ type: 'tool_use', id: 'p1', name: 'Bash', input: { command: echoCmd } }] } },
+    { type: 'user', sessionId: 's1', timestamp: new Date().toISOString(), message: { content: [{ type: 'tool_result', tool_use_id: 'p1', content: echoOut }] }, toolUseResult: { exitCode: 0, stdout: echoOut, isError: false } },
+  ].map((x) => JSON.stringify(x)).join(NL);
+  const rows = scanTranscriptErrors(transcript);
+  assert.equal(rows.length, 1, 'Stop 补捞也要认这条');
+  assert.equal(rows[0].category, 'env_transient');
+
+  // 4) 反向钉住：普通 exit 0 的成功命令不该被误记
+  const ok = [
+    { type: 'assistant', sessionId: 's1', timestamp: new Date().toISOString(), message: { content: [{ type: 'tool_use', id: 'p2', name: 'Bash', input: { command: 'ls -la' } }] } },
+    { type: 'user', sessionId: 's1', timestamp: new Date().toISOString(), message: { content: [{ type: 'tool_result', tool_use_id: 'p2', content: 'total 0' }] }, toolUseResult: { exitCode: 0, stdout: 'total 0', isError: false } },
+  ].map((x) => JSON.stringify(x)).join(NL);
+  assert.equal(scanTranscriptErrors(ok).length, 0);
+});
+
+test('错题本：安全拦截永不填修法；探测命令不冒充修法（M002 真机回归）', () => {
+  const now = new Date().toISOString();
+  const NL = String.fromCharCode(10);
+  const mk = (failCmd, failText, okCmd, categoryHint = '') => [
+    { type: 'assistant', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_use', id: 'f1', name: 'Bash', input: { command: failCmd } }] } },
+    { type: 'user', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_result', tool_use_id: 'f1', is_error: true, content: failText + categoryHint }] }, toolUseResult: { exitCode: 2, stderr: failText, isError: true } },
+    { type: 'assistant', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_use', id: 'o1', name: 'Bash', input: { command: okCmd } }] } },
+    { type: 'user', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_result', tool_use_id: 'o1', content: 'ok' }] }, toolUseResult: { exitCode: 0, stdout: 'ok', isError: false } },
+  ].map((x) => JSON.stringify(x)).join(NL);
+
+  // M002 真机形状：reg.exe 被安全策略拦；后面的枚举命令只是探测，不是修法
+  const blocked = 'Command rejected. Reason: Command blocked for security: Invoking a shell from Bash bypasses checks';
+  const rows = scanTranscriptErrors(mk('echo check && echo for c in reg.exe; do echo $c; done', blocked,
+    'for c in reg.exe wmic.exe; do command -v "$c" 2>/dev/null || echo "$c: not in PATH"; done; echo "=== hive ==="; ls -la "C:/Windows/System32/config/SOFTWARE" 2>/dev/null | head -2'));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].category, 'security_blocked');
+  assert.equal(rows[0].fixedBy, null, '安全拦截的错题永远不填修法');
+  assert.equal(rows[0].retriedBy, null, '安全拦截也不该有重试记录');
+
+  // 通用根因：无路径的探测命令（含相同关键词）不该给普通错误当修法
+  const probe = scanTranscriptErrors(mk('check kukuai client', 'ENOENT: no such file', 'command -v kukuai || echo "kukuai: not in PATH"'));
+  assert.equal(probe[0].fixedBy, null, 'command -v 探测不算修法');
+
+  // 反向钉住：真正的换方法命令仍是修法，不要为修 bug 把有用配对全砍掉
+  const real = scanTranscriptErrors(mk('python -c "bad syntax"', 'SyntaxError: unexpected EOF', 'python -c "print(1 + 1)"'));
+  assert.ok(real[0].fixedBy, '真正的小改法仍要能识别成修法');
+});
+
+test('错题本：脚本失败后直接改同一文件也算修法', () => {
+  const now = new Date().toISOString();
+  const NL = String.fromCharCode(10);
+  const cmd = ["python - <<'PY'", 'from pathlib import Path', "p=Path('tool/src/mistakes.mjs')", 'if sameTarget(target, s.target):', '    p.write_text("x")', 'PY'].join(NL);
+  const raw = [
+    { type: 'assistant', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_use', id: 'm1', name: 'Bash', input: { command: cmd } }] } },
+    { type: 'user', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_result', tool_use_id: 'm1', is_error: true, content: 'AssertionError' }] }, toolUseResult: { exitCode: 1, stderr: 'AssertionError', isError: true } },
+    { type: 'assistant', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_use', id: 'm2', name: 'Edit', input: { file_path: 'D:/myrepo/tool/src/mistakes.mjs' } }] } },
+    { type: 'user', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_result', tool_use_id: 'm2', content: 'ok' }] }, toolUseResult: { exitCode: 0, stdout: 'ok', isError: false } },
+  ].map((x) => JSON.stringify(x)).join(NL);
+  const [row] = scanTranscriptErrors(raw, { since: 0 });
+  assert.equal(row.fixedBy?.tool, 'Edit', '失败后直接改同一文件没配上修法');
+  assert.match(row.fixedBy.note || '', /Edit/);
+});
+
+test('错题本：能力缺失错误记录后续改用路径', () => {
+  const now = new Date().toISOString();
+  const NL = String.fromCharCode(10);
+  const errText = ['### Error', 'Error: Browser "chrome-for-testing" is not installed; Run `npx install` to install'].join(NL);
+  const raw = [
+    { type: 'assistant', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_use', id: 'a1', name: 'mcp_call', input: { toolName: 'mcp__playwright__browser_resize' } }] } },
+    { type: 'user', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_result', tool_use_id: 'a1', is_error: true, content: errText }] } },
+    { type: 'assistant', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_use', id: 'a2', name: 'mcp_call', input: { toolName: 'mcp__browser-use__evaluate_script' } }] } },
+    { type: 'user', timestamp: now, sessionId: 's1', message: { content: [{ type: 'tool_result', tool_use_id: 'a2', content: 'ok' }] } },
+  ].map((x) => JSON.stringify(x)).join(NL);
+  const [row] = scanTranscriptErrors(raw, { since: 0 });
+  assert.equal(row.category, 'capability_missing');
+  assert.equal(row.workaround.command, 'mcp__browser-use__evaluate_script', '没记录后续改用路径');
+});
+
+test('错题本：WorkBuddy 扁平信封与 Codex rollout 信封都能扫到', () => {
+  const wb = [
+    { type: 'session-meta', sessionId: 'w1' },
+    { type: 'message', role: 'user', sessionId: 'w1', timestamp: 1795660000000, content: [{ type: 'input_text', text: '不对，应该用 Read，以后都这样' }] },
+    { type: 'function_call', name: 'Bash', callId: 'c1', sessionId: 'w1', timestamp: 1795660001000, arguments: '{"command":"node -e process.exit(3)"}' },
+    { type: 'function_call_result', name: 'Bash', callId: 'c1', status: 'failed', sessionId: 'w1', timestamp: 1795660002000, output: { type: 'text', text: 'Exit code 3' } },
+  ].map((x) => JSON.stringify(x)).join('\n');
+  const werr = scanTranscriptErrors(wb, { since: 0 });
+  assert.equal(werr.length, 1, 'WorkBuddy 失败 function_call_result 没被扫到');
+  assert.match(werr[0].excerpt, /Exit code 3/);
+  assert.equal(scanTranscriptUserCorrections(wb, { since: 0 }).length, 1, 'WorkBuddy 用户纠正没被扫到');
+
+  const cx = [
+    { type: 'session_meta', payload: { session_id: 'c1', cwd: 'D:/fixture' } },
+    { type: 'response_item', timestamp: '2026-11-26T02:00:00Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '不对，应该用 Read，以后都这样' }] } },
+    { type: 'response_item', timestamp: '2026-11-26T02:00:01Z', payload: { type: 'function_call', name: 'shell', call_id: 'o1', arguments: '{"command":"node -e process.exit(3)"}' } },
+    { type: 'response_item', timestamp: '2026-11-26T02:00:02Z', payload: { type: 'function_call_output', call_id: 'o1', output: 'Exit code 3' } },
+  ].map((x) => JSON.stringify(x)).join('\n');
+  assert.equal(scanTranscriptUserCorrections(cx, { since: 0 }).length, 1, 'Codex rollout 用户纠正没被扫到');
+  const cerr = scanTranscriptErrors(cx, { since: 0 });
+  assert.equal(cerr.length, 0, 'Codex function_call_output 当前按成功处理（失败标记未取证，不能瞎猜）');
+});
+
+test('错题本：已解决的同类错下次会召回并注入修法', () => {
+  const { base, root } = mistakeRoot();
+  const cwd = 'D:/fixture/recall-stop';
+  const key = projectKey(cwd);
+  const sid = 'sessRecall0001';
+  const d = detectToolError(qoderError());
+  const prior = recordMistake(root, key, { ...d, session: 'old-session' });
+  setMistakeStatus(root, key, prior.id, 'resolved', { by: 'auto', fix: { type: 'fix', tool: 'Bash', command: 'Get-Content -Encoding UTF8 a.txt' } });
+  const ts = new Date().toISOString();
+  const trunc = path.join(base, 'recall.jsonl');
+  fs.writeFileSync(trunc, [
+    JSON.stringify({ type: 'assistant', timestamp: ts, sessionId: sid, message: { content: [{ type: 'tool_use', id: 'r1', name: 'Bash', input: { command: 'Get-Content a.txt' } }] } }),
+    JSON.stringify({ type: 'user', timestamp: ts, sessionId: sid, message: { content: [{ type: 'tool_result', tool_use_id: 'r1', is_error: true, content: "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xd5 in position 0" }] }, toolUseResult: { exitCode: 1, stdout: "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xd5 in position 0", stderr: '', isError: true } }),
+  ].join(String.fromCharCode(10)) + String.fromCharCode(10));
+  const env = {
+    ...process.env, CONVLEDGER_HOOK_STORE: root, CONVLEDGER_HOOK_LOG: path.join(base, 'log.jsonl'),
+    QODER_CONFIG_DIR: path.join(base, 'noqoder'), WORKBUDDY_CONFIG_DIR: path.join(base, 'nowb'),
+  };
+  const r = spawnSync(process.execPath, ['hooks/ledger-brief.mjs', '--origin', 'host'], {
+    cwd: tools, encoding: 'utf8', env,
+    input: JSON.stringify({ hook_event_name: 'Stop', session_id: sid, cwd, transcript_path: trunc, stop_hook_active: false }),
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, 'block', '同类错没有再召回');
+  assert.match(out.reason, /复用/);
+  assert.match(out.reason, /Get-Content -Encoding UTF8/);
+  assert.equal(readMistakes(root, key, { all: true }).rows[0].injected, 1, '召回注入没有计数');
+});
+
+function projectContextFixture(name, { docs = true, sid = 'contextSess001' } = {}) {
+  const base = fixture(name);
+  fs.rmSync(base, { recursive: true, force: true });
+  const repo = `${base}/repo`;
+  const root = `${base}/store`;
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'tool'), { recursive: true });
+  fs.mkdirSync(path.join(repo, '.plan'), { recursive: true });
+  fs.mkdirSync(path.join(root, sid), { recursive: true });
+  const source = path.join(base, `${sid}.jsonl`);
+  fs.writeFileSync(source, synthLines(sid, 2, repo), 'utf8');
+  writeStore(root, build(source, { storeRoot: root }));
+  const key = projectKey(repo);
+  const state = createState(key);
+  state.revision = 3;
+  state.milestones = [{ id: 'PM001', title: '上下文地基' }];
+  state.tasks = [{
+    id: 'PT001', milestoneId: 'PM001', title: '接入生成器', short: '接入生成器', status: 'active',
+    scopeBasis: { kind: 'approved-plan' }, dependsOn: [], acceptance: [], remaining: '补定向测试',
+  }];
+  writeState(root, key, state);
+  const memoryDir = projectMemoryDir(root, key);
+  fs.mkdirSync(memoryDir, { recursive: true });
+  fs.writeFileSync(path.join(memoryDir, 'memories.json'), JSON.stringify({
+    schema: MEMORIES_SCHEMA, scope: 'project', project: key, revision: 1, appliedOperations: [], history: [],
+    entries: [
+      { id: 'M01', class: '经验', topic: '夹具经验', text: '夹具经验：先跑测试再交付。', evidence: [{ sid, rid: 'R01' }], basis: 'model', at: '2026-11-28T00:00:00.000Z' },
+      { id: 'M02', class: '经验', topic: '失效经验', text: '失效经验：不得进入正文。', evidence: [{ sid, seg: 'S01', hash: 'ffffffffffff' }], basis: 'model', at: '2026-11-28T00:00:00.000Z' },
+    ],
+  }));
+  if (docs) {
+    fs.writeFileSync(path.join(repo, 'tool', 'MECHANISM.md'), '# 机制\n\n## 1. 一句话定位\n这是夹具项目。\n架构按层拆分。\n');
+    fs.writeFileSync(path.join(repo, 'README.md'), '# 夹具\n\nREADME 备用说明。\n');
+    fs.writeFileSync(path.join(repo, '.plan', 'PRD.md'), '# PRD\n\n## 明确不做\n- 不写入原始会话。\n');
+    fs.writeFileSync(path.join(repo, '.plan', 'PLAN.md'), '# PLAN\n\n## 当前阶段：L1\n生成器。\n\n## 下一步\n- 接入 CLI。\n\n## 已完成的里程碑\n| 里程碑 | 结果 |\n| --- | --- |\n| M0 | 已完成 |\n');
+    fs.writeFileSync(path.join(repo, '.plan', 'progress.md'), '# progress\n\n## 2026-11-28\n- 生成器已落地。\n');
+    fs.writeFileSync(path.join(repo, 'RULES.md'), '# 规则\n\n## 3. 先出 PRD 再执行\n先计划。\n');
+  }
+  const project = projectsOf(root, { withSteps: false }).projects[0];
+  return { base, repo, root, sid, key, project, state };
+}
+
+test('D1.3：新鲜度 DTO 与缓存/内容签名边界', () => {
+  assert.deepEqual(FRESHNESS_STATES, ['fresh', 'refreshing', 'stale', 'failed', 'source-unreadable', 'worker-failed']);
+  const value = freshness({ state: 'failed', generatedAt: '2026-11-30T00:00:00.000Z', lastSuccessAt: '2026-11-29T00:00:00.000Z', error: { code: 'read-failed', message: '坏了' } });
+  assert.deepEqual(Object.keys(value), ['state', 'generatedAt', 'lastSuccessAt', 'error']);
+  const base = fixture('d13-signature');
+  const a = path.join(base, 'a');
+  const b = path.join(base, 'b');
+  fs.mkdirSync(a); fs.mkdirSync(b);
+  assert.notEqual(cacheIdentity(a, 'status'), cacheIdentity(b, 'status'));
+  assert.notEqual(cacheIdentity(a, 'status'), cacheIdentity(a, 'usage'));
+  const file = path.join(a, 'same-size.txt');
+  fs.writeFileSync(file, 'alpha');
+  const first = contentSignature([file]);
+  assert.equal(contentSignature([file]), first);
+  fs.writeFileSync(file, 'bravo');
+  assert.notEqual(contentSignature([file]), first, '同数量内容变化必须改签名');
+  fs.rmSync(file);
+  assert.notEqual(contentSignature([file]), first, '文件消失也必须改签名');
+});
+
+test('D1.3：项目清单失败保留上次成功载荷，显式重试后自动恢复', async () => {
+  const { createRefresh } = await import('../src/refresh.mjs');
+  const f = projectContextFixture('d13-recovery');
+  const mgr = createRefresh();
+  const statePath = stateFile(f.root, f.key);
+  const settle = async () => {
+    for (let i = 0; i < 200 && mgr.runningJobs().length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  try {
+    let r = await mgr.getProjects(f.root);
+    await settle(); r = await mgr.getProjects(f.root);
+    assert.equal(r.freshness.state, 'fresh', JSON.stringify(r.freshness));
+    assert.ok(r.payload.projects.some((p) => p.key === f.key));
+    const lastSuccessAt = r.freshness.lastSuccessAt;
+    const goodPayload = r.payload;
+
+    fs.rmSync(statePath);
+    fs.mkdirSync(statePath);
+    r = await mgr.getProjects(f.root, { fresh: true });
+    await settle(); r = await mgr.getProjects(f.root);
+    assert.equal(r.freshness.state, 'worker-failed', JSON.stringify(r.freshness));
+    assert.equal(r.freshness.error.code, 'partial-failed');
+    assert.deepEqual(r.payload, goodPayload, '部分失败不能替换旧完整清单');
+    assert.equal(r.freshness.lastSuccessAt, lastSuccessAt);
+    assert.ok(Date.parse(r.freshness.generatedAt) >= Date.parse(lastSuccessAt));
+    const held = await mgr.getProjects(f.root);
+    assert.equal(held.freshness.state, 'worker-failed', '普通轮询不反复撞同一失败');
+
+    fs.rmdirSync(statePath);
+    writeState(f.root, f.key, f.state);
+    await mgr.getProjects(f.root, { fresh: true });
+    await settle(); r = await mgr.getProjects(f.root);
+    assert.equal(r.freshness.state, 'fresh');
+    assert.equal(r.freshness.error, null, '重试成功自动清错');
+    assert.ok(Date.parse(r.freshness.lastSuccessAt) >= Date.parse(lastSuccessAt));
+  } finally { mgr.stop(); fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('D1.3：项目详情部分失败不覆盖旧载荷或上下文缓存，依赖变化可自动恢复', async () => {
+  const { createRefresh } = await import('../src/refresh.mjs');
+  const f = projectContextFixture('d13-detail-atomic');
+  const mgr = createRefresh();
+  const userMemory = path.resolve(f.root, '..', 'user', 'memories.json');
+  let signature = 'before';
+  const settle = async () => {
+    for (let i = 0; i < 300 && mgr.runningJobs().length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  try {
+    let r = await mgr.getProjectDetail(f.root, f.key, { project: f.project, signature: () => signature });
+    await settle(); r = await mgr.getProjectDetail(f.root, f.key, { project: f.project, signature: () => signature });
+    assert.equal(r.freshness.state, 'fresh', JSON.stringify(r.freshness));
+    const oldPayload = r.payload;
+    const oldCache = fs.readFileSync(projectContextCacheFile(f.root, f.key), 'utf8');
+
+    fs.mkdirSync(path.dirname(userMemory), { recursive: true });
+    fs.writeFileSync(userMemory, '{broken');
+    r = await mgr.getProjectDetail(f.root, f.key, { project: f.project, signature: () => signature, fresh: true });
+    await settle(); r = await mgr.getProjectDetail(f.root, f.key, { project: f.project, signature: () => signature });
+    assert.equal(r.freshness.state, 'worker-failed', JSON.stringify(r.freshness));
+    assert.deepEqual(r.payload, oldPayload, '画像失败不能把新上下文与旧分析混成新详情');
+    assert.equal(fs.readFileSync(projectContextCacheFile(f.root, f.key), 'utf8'), oldCache, '后续分析失败时不许先提交上下文缓存');
+
+    fs.rmSync(userMemory);
+    signature = 'after';
+    r = await mgr.getProjectDetail(f.root, f.key, { project: f.project, signature: () => signature });
+    await settle(); r = await mgr.getProjectDetail(f.root, f.key, { project: f.project, signature: () => signature });
+    assert.equal(r.freshness.state, 'fresh', '依赖签名变化应让普通轮询自动恢复');
+    assert.equal(r.freshness.error, null);
+  } finally { mgr.stop(); fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('D1.3：项目失败后由 worker 探针发现依赖变化并提前恢复', async () => {
+  const { createRefresh } = await import('../src/refresh.mjs');
+  const f = projectContextFixture('d13-detail-probe');
+  const mgr = createRefresh();
+  const userMemory = path.resolve(f.root, '..', 'user', 'memories.json');
+  const settle = async () => {
+    for (let i = 0; i < 300 && mgr.runningJobs().length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  try {
+    await mgr.getProjectDetail(f.root, f.key, { project: f.project });
+    await settle();
+    fs.mkdirSync(path.dirname(userMemory), { recursive: true });
+    fs.writeFileSync(userMemory, '{坏表');
+    await mgr.getProjectDetail(f.root, f.key, { project: f.project, fresh: true });
+    await settle();
+
+    fs.rmSync(userMemory);
+    fs.appendFileSync(stateFile(f.root, f.key), '\n');
+    let r = await mgr.getProjectDetail(f.root, f.key, { project: f.project });
+    assert.equal(r.freshness.state, 'worker-failed', '探针在飞时仍保留失败与旧载荷');
+    await settle();
+    r = await mgr.getProjectDetail(f.root, f.key, { project: f.project });
+    await settle(); r = await mgr.getProjectDetail(f.root, f.key, { project: f.project });
+    assert.equal(r.freshness.state, 'fresh', '依赖内容变化必须绕过失败退避，普通轮询自动恢复');
+    assert.equal(r.freshness.error, null);
+  } finally { mgr.stop(); fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('D1.3：会话来源不可读保留旧图，源恢复后普通轮询自动成功', async () => {
+  const { createRefresh } = await import('../src/refresh.mjs');
+  const { failureFreshnessState } = await import('../src/freshness.mjs');
+  assert.equal(failureFreshnessState(new Error('worker exited'), { worker: true }), 'worker-failed');
+  const base = fixture('d13-source-recovery');
+  const sid = 'd13source000001';
+  const src = path.join(base, sid + '.jsonl');
+  const root = path.join(base, 'store');
+  const dir = path.join(root, sid);
+  const st = { dir, id: sid, sourceFile: src, lastError: null };
+  const mgr = createRefresh();
+  const settle = async () => {
+    for (let i = 0; i < 250 && mgr.runningJobs().length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  try {
+    let v = mgr.getView(root, st, 0);
+    assert.equal(v.freshness.state, 'source-unreadable');
+    assert.equal(v.payload.meta.building, false, '失败不能无限建账');
+
+    fs.writeFileSync(src, headLines(FILE, 262144).join('\n') + '\n');
+    mgr.getView(root, st, 0, { fresh: true });
+    v = mgr.getView(root, st, 0);
+    for (let i = 0; i < 500 && !v.payload.nodes.length && !v.freshness.error; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      v = mgr.getView(root, st, 0);
+    }
+    assert.ok(v.payload.nodes.length > 0, JSON.stringify({ freshness: v.freshness, error: st.lastError, jobs: mgr.runningJobs(), ledger: fs.existsSync(path.join(dir, 'ledger.json')) }));
+    assert.equal(v.freshness.state, 'fresh');
+    assert.equal(v.freshness.error, null);
+    const lastSuccessAt = v.freshness.lastSuccessAt;
+
+    fs.rmSync(src);
+    mgr.getView(root, st, 0, { fresh: true });
+    await settle(); v = mgr.getView(root, st, 0);
+    assert.equal(v.freshness.state, 'source-unreadable');
+    assert.ok(v.payload.nodes.length > 0, '源坏了仍显示上次成功图');
+    assert.equal(v.freshness.lastSuccessAt, lastSuccessAt);
+
+    fs.writeFileSync(src, headLines(FILE, 262144).join('\n') + '\n');
+    mgr.getView(root, st, 0);
+    await settle(); v = mgr.getView(root, st, 0);
+    assert.equal(v.freshness.state, 'fresh');
+    assert.equal(v.freshness.error, null);
+  } finally { mgr.stop(); fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('D1.3：会话 worker 失败按退避重试，修复后普通轮询自动恢复', async () => {
+  const { createRefresh } = await import('../src/refresh.mjs');
+  const base = fixture('d13-view-recovery');
+  const sid = 'd13view0000001';
+  const src = path.join(base, sid + '.jsonl');
+  const root = path.join(base, 'store');
+  const dir = path.join(root, sid);
+  const st = { dir, id: sid, sourceFile: src, lastError: null };
+  const mgr = createRefresh();
+  const settle = async () => {
+    for (let i = 0; i < 250 && mgr.runningJobs().length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  try {
+    fs.writeFileSync(src, headLines(FILE, 262144).join('\n') + '\n');
+    mgr.getView(root, st, 0, { fresh: true });
+    await settle();
+    let v = mgr.getView(root, st, 0);
+    assert.ok(v.payload.nodes.length > 0, JSON.stringify(v.freshness));
+    const oldPayload = v.payload;
+    const ledger = path.join(dir, 'ledger.json');
+    const goodLedger = fs.readFileSync(ledger);
+
+    fs.writeFileSync(ledger, '{坏账本');
+    mgr.getView(root, st, 0);
+    await settle(); v = mgr.getView(root, st, 0);
+    assert.equal(v.freshness.state, 'worker-failed', JSON.stringify(v.freshness));
+    assert.deepEqual(v.payload, oldPayload, 'worker 失败必须保留上次成功图');
+    assert.equal(mgr.runningJobs().length, 0, '失败等待期内普通轮询不得重复撞同一签名');
+
+    fs.writeFileSync(ledger, goodLedger);
+    st.retryAt = 0;
+    mgr.getView(root, st, 0);
+    await settle(); v = mgr.getView(root, st, 0);
+    assert.equal(v.freshness.state, 'fresh', JSON.stringify(v.freshness));
+    assert.equal(v.freshness.error, null);
+  } finally { mgr.stop(); fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+test('D1.3：前端失败优先于更新态，保留旧数据并提供强制重试', () => {
+  const app = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const atlas = fs.readFileSync(new URL('../web/atlas.js', import.meta.url), 'utf8');
+  const page = fs.readFileSync(new URL('../src/project-page.mjs', import.meta.url), 'utf8');
+  const map = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+  assert.match(map, /getProjectDetail\(root, key, \{\s*fresh: !!u\.searchParams\.get\('force'\)/, '项目详情必须透传专用强制重试');
+  const appCss = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+  const atlasCss = fs.readFileSync(new URL('../web/atlas.css', import.meta.url), 'utf8');
+  assert.match(app, /data-read-retry/);
+  assert.match(app, /function paintReadFailure/);
+  assert.doesNotMatch(app, /saveSnap\(out\[0\], out\[1\]\);\s*if \(SNAP_RESTORED\) showUpdating/, '快照恢复不得覆盖已渲染的失败状态');
+  assert.match(app, /Object\.assign\(\{\}, LAST\.st, \{ readError: e \}\)/);
+  assert.match(atlas, /function poll\(force\)/);
+  assert.match(atlas, /data\.json' \+ \(force \? '\?force=1' : ''\)/);
+  assert.match(atlas, /if \(failed\)[\s\S]*if \(v\.meta && v\.meta\.building\)/, 'building 不能盖住失败');
+  assert.match(atlas, /error\.freshness = f;/, '地图非 200 必须保留完整 freshness');
+  assert.match(atlas, /f\.generatedAt \? ' · ' \+ localWhen\(f\.generatedAt\)/, '地图失败必须显示服务端失败时间');
+  assert.match(app, /function paintUsageFailure/);
+  assert.match(app, /usageError && \(e\.key === 'Enter' \|\| e\.key === ' '\)/, '用量失败要支持专用重试');
+  assert.match(app, /if \(d\.refreshing\) \{ usageRefreshing = true; return; \}/, '用量冷壳是更新中，不是失败');
+  assert.match(app, /usageRefreshing \? 2000 : 30000/, '用量失败或冷壳后仍要自动恢复');
+  assert.match(app, /function showUpdating\(text\)[\s\S]*?querySelector\('\[data-read-retry\]'\)[\s\S]*?if \(retry\) retry\.remove\(\)/, '进入更新态必须清掉旧失败按钮，不能出现更新与重试并存');
+  assert.match(app, /function clearUsageFailure[\s\S]*?EL\.usagescan\.textContent = '统计中';/, '用量重试开始后不得保留旧失败文案');
+  assert.match(appCss, /\.urow \.utitle \{[^}]*white-space: normal[^}]*overflow-wrap: anywhere/, '用量会话标题换行且不裁字');
+  assert.match(atlasCss, /header \.live\.bad \{[^}]*white-space: normal/, '地图失败原因与时间必须完整可见');
+  assert.match(atlasCss, /#legend \{[^}]*flex-wrap: wrap[^}]*overflow: visible/s, '地图图例必须换行且不得裁字');
+  assert.match(atlas, /head\.classList\.toggle\('read-failed', !ok\)/, '地图失败时收起被挤压的指标，不留隐藏文字');
+  assert.match(page, /data\.json' \+ \(force \? '\?force=1' : ''\)/);
+  assert.match(page, /已保留上一次成功数据/);
+  assert.doesNotMatch(page, /dataAt \|\| D\.at \|\| Date\.now\(\)/, '服务端没给时间时不能拿浏览器时间顶替');
+});
+
+test('D1.3：状态与后台刷新缓存不跨 store root 命中', async () => {
+  const { statusSnapshot } = await import('../src/status.mjs');
+  const { createRefresh } = await import('../src/refresh.mjs');
+  const a = projectContextFixture('d13-cache-a');
+  const b = projectContextFixture('d13-cache-b', { sid: 'contextSess002' });
+  const mgr = createRefresh();
+  try {
+    const home = path.join(a.base, 'empty-home');
+    const env = {
+      APPDATA: path.join(home, 'AppData'), QODER_CONFIG_DIR: path.join(home, 'qoder'),
+      QODER_CN_CONFIG_DIR: path.join(home, 'qoder-cn'), CLAUDE_CONFIG_DIR: path.join(home, 'claude'),
+      WORKBUDDY_CONFIG_DIR: path.join(home, 'workbuddy'), OPENCODE_CONFIG_DIR: path.join(home, 'opencode'),
+      CODEX_HOME: path.join(home, 'codex'),
+    };
+    const statusA = statusSnapshot(a.root, { home, env, running: {}, library: { groups: [] }, now: Date.parse('2026-11-30T00:00:01.000Z') });
+    const statusB = statusSnapshot(b.root, { home, env, running: {}, library: { groups: [] }, now: Date.parse('2026-11-30T00:00:02.000Z') });
+    assert.equal(statusB.at, '2026-11-30T00:00:02.000Z', '第二次状态请求不能命中另一个 store');
+
+    let projectsA = await mgr.getProjects(a.root);
+    let projectsB = await mgr.getProjects(b.root);
+    projectsA = await mgr.getProjects(a.root);
+    projectsB = await mgr.getProjects(b.root);
+    assert.ok(projectsA.payload.projects.some((p) => p.key === a.key), JSON.stringify(projectsA));
+    assert.ok(projectsB.payload.projects.some((p) => p.key === b.key), JSON.stringify(projectsB));
+    assert.ok(!projectsB.payload.projects.some((p) => p.key === a.key));
+
+    const detailA = await mgr.getProjectDetail(a.root, a.key, { project: a.project });
+    const detailB = await mgr.getProjectDetail(b.root, b.key, { project: b.project });
+    assert.equal(detailA.payload.context?.project?.key, a.key);
+    assert.equal(detailB.payload.context?.project?.key, b.key);
+
+    for (let i = 0; i < 100 && mgr.runningJobs().length; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(mgr.runningJobs().length, 0, '前一轮后台任务必须先完成');
+    let sessionsA = await mgr.getSessions(a.root);
+    let sessionsB = await mgr.getSessions(b.root);
+    for (let i = 0; i < 200 && mgr.runningJobs().length; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    sessionsA = await mgr.getSessions(a.root);
+    sessionsB = await mgr.getSessions(b.root);
+    const idsA = sessionsA.payload.groups.flatMap((g) => g.sessions.map((s) => s.id));
+    const idsB = sessionsB.payload.groups.flatMap((g) => g.sessions.map((s) => s.id));
+    assert.ok(idsA.includes(a.sid));
+    assert.ok(idsB.includes(b.sid), JSON.stringify(sessionsB));
+    assert.ok(!idsB.includes(a.sid));
+
+    const source = fs.readFileSync(new URL('../src/refresh.mjs', import.meta.url), 'utf8');
+    assert.match(source, /cacheIdentity\(root, 'usage'\)/);
+    assert.doesNotMatch(source, /cached\('(?:app|usage|projects)'/);
+  } finally {
+    mgr.stop();
+    fs.rmSync(a.base, { recursive: true, force: true });
+    fs.rmSync(b.base, { recursive: true, force: true });
+  }
+});
+
+test('D1.3：项目上下文依赖按内容失效，覆盖任务、记忆、守卫、错题与成员账本', () => {
+  const f = projectContextFixture('d13-context-dependencies');
+  try {
+    fs.rmSync(path.join(f.repo, '.git'), { recursive: true, force: true });
+    execFileSync('git', ['init', '-q', f.repo]);
+    execFileSync('git', ['-C', f.repo, 'config', 'user.email', 'fixture@example.invalid']);
+    execFileSync('git', ['-C', f.repo, 'config', 'user.name', 'fixture']);
+    execFileSync('git', ['-C', f.repo, 'add', '.']);
+    execFileSync('git', ['-C', f.repo, 'commit', '-qm', 'fixture']);
+    recordMistake(f.root, f.key, detectToolError(qoderError({ session: f.sid })));
+    putGuards(f.root, f.key, [utf8Guard()]);
+    fs.mkdirSync(path.dirname(userGuardsFile(f.root)), { recursive: true });
+    fs.copyFileSync(guardsFile(f.root, f.key), userGuardsFile(f.root));
+    fs.mkdirSync(userMemoryDir(f.root), { recursive: true });
+    fs.writeFileSync(path.join(userMemoryDir(f.root), 'memories.json'), JSON.stringify({
+      schema: MEMORIES_SCHEMA, scope: 'user', revision: 1, appliedOperations: [], history: [], entries: [],
+    }));
+
+    const context = buildProjectContext({ root: f.root, project: f.project });
+    assert.ok(context.full, context.error?.message);
+    assert.ok(context.dependencies.signature);
+    writeProjectContextCache(f.root, f.key, context);
+    assert.equal(readProjectContextCache(f.root, f.key).stale, false, JSON.stringify(validateProjectContext(context, { root: f.root })));
+
+    const dependencies = [
+      ['覆盖文档', path.join(f.repo, '.plan', 'PLAN.md')],
+      ['任务状态内容', stateFile(f.root, f.key)],
+      ['项目记忆', path.join(projectMemoryDir(f.root, f.key), 'memories.json')],
+      ['用户记忆', path.join(userMemoryDir(f.root), 'memories.json')],
+      ['项目守卫', guardsFile(f.root, f.key)],
+      ['用户守卫', userGuardsFile(f.root)],
+      ['项目错题', mistakesFile(f.root, f.key)],
+      ['错题汇总', mistakesSummaryFile(f.root)],
+      ['成员账本', path.join(f.root, f.sid, 'ledger.json')],
+      ['成员 claims', path.join(f.root, f.sid, 'claims.json')],
+      ['成员 summaries', path.join(f.root, f.sid, 'summaries.json')],
+    ];
+    for (const [label, file] of dependencies) {
+      const before = fs.existsSync(file) ? fs.readFileSync(file) : null;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, before ? Buffer.concat([before, Buffer.from('\n')]) : Buffer.from('{}\n'));
+      assert.equal(readProjectContextCache(f.root, f.key).stale, true, `${label} 变化必须失效`);
+      if (before) fs.writeFileSync(file, before); else fs.rmSync(file, { force: true });
+      assert.equal(readProjectContextCache(f.root, f.key).stale, false, `${label} 恢复后必须重新新鲜`);
+    }
+
+    const head = execFileSync('git', ['-C', f.repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    execFileSync('git', ['-C', f.repo, 'commit', '--allow-empty', '-qm', 'head-change']);
+    assert.notEqual(execFileSync('git', ['-C', f.repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), head);
+    assert.equal(readProjectContextCache(f.root, f.key).stale, true, 'Git HEAD 变化必须失效');
+  } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('D1.3：洞察签名覆盖实际内容与 stale 过滤结果，读表失败不伪装成空', () => {
+  const s = synthStore({ asks: 8, cwd: 'D:/d13-insights', sid: 'd13insights00001' });
+  const dir = writeStore(s.base, s.built);
+  try {
+    const view = readView(dir);
+    const block = view.steps[0];
+    const row = { hash: blockHash(block, view.nodes), lesson: '先跑测试再交付' };
+    writeSummaries(dir, { blocks: { [String(block.i)]: row }, tasks: {} });
+    const first = projectExperience(s.base, projectKey('D:/d13-insights'));
+    assert.equal(first.total, 1);
+    writeSummaries(dir, { blocks: { [String(block.i)]: { ...row, lesson: '先跑测试后交付' } }, tasks: {} });
+    const changed = projectExperience(s.base, projectKey('D:/d13-insights'));
+    assert.equal(changed.total, first.total);
+    assert.notEqual(changed.sig, first.sig, '经验条数相同但正文变了必须改签名');
+    writeSummaries(dir, { blocks: { [String(block.i)]: { ...row, hash: 'deadbeef' } }, tasks: {} });
+    const stale = projectExperience(s.base, projectKey('D:/d13-insights'));
+    assert.equal(stale.total, 0);
+    assert.equal(stale.staleCount, 1);
+    writeSummaries(dir, { blocks: { [String(block.i)]: { ...row, hash: 'badc0ffe' } }, tasks: {} });
+    assert.notEqual(projectExperience(s.base, projectKey('D:/d13-insights')).sig, stale.sig, 'stale 结果内容也必须进签名');
+
+    const ledgerFile = path.join(dir, 'ledger.json');
+    const goodLedger = fs.readFileSync(ledgerFile);
+    fs.writeFileSync(ledgerFile, '{坏账本');
+    assert.throws(() => projectExperience(s.base, projectKey('D:/d13-insights')), /JSON|账本/i, '坏账本不能跳过后提交部分经验');
+    fs.writeFileSync(ledgerFile, goodLedger);
+    fs.writeFileSync(path.join(dir, 'phases.json'), '{坏阶段');
+    assert.throws(() => projectExperience(s.base, projectKey('D:/d13-insights')), /读不了|阶段/i, '坏阶段表不能伪装成未划阶段');
+    fs.rmSync(path.join(dir, 'phases.json'));
+    fs.writeFileSync(path.join(dir, 'summaries.json'), '{坏综述');
+    assert.throws(() => projectExperience(s.base, projectKey('D:/d13-insights')), /读不了|综述/i, '坏经验表不能跳过后提交部分经验');
+    fs.rmSync(path.join(dir, 'summaries.json'));
+    assert.equal(projectExperience(s.base, projectKey('D:/d13-insights')).total, 0, '真正缺表仍是正常空状态');
+  } finally { fs.rmSync(s.base, { recursive: true, force: true }); }
+
+  const f = projectContextFixture('d13-profile-signature');
+  try {
+    const file = path.join(projectMemoryDir(f.root, f.key), 'memories.json');
+    const first = projectProfile(f.root, f.key);
+    assert.equal(first.project.经验.length, 1);
+    assert.equal(first.staleCount.project, 1);
+    assert.ok(!first.project.经验.some((e) => e.id === 'M02'));
+    const table = JSON.parse(fs.readFileSync(file, 'utf8'));
+    table.entries.find((e) => e.id === 'M01').text = table.entries.find((e) => e.id === 'M01').text.replace('先跑测试再交付', '先跑测试后交付');
+    fs.writeFileSync(file, JSON.stringify(table));
+    const changed = projectProfile(f.root, f.key);
+    assert.equal(changed.project.经验.length, first.project.经验.length);
+    assert.notEqual(changed.sig, first.sig, '画像正文同数量变化必须改签名');
+    const staleTable = JSON.parse(fs.readFileSync(file, 'utf8'));
+    staleTable.entries.find((e) => e.id === 'M02').text = staleTable.entries.find((e) => e.id === 'M02').text.replace('不得进入正文', '不得进入画布');
+    fs.writeFileSync(file, JSON.stringify(staleTable));
+    assert.notEqual(projectProfile(f.root, f.key).sig, changed.sig, '被过滤正文变化也必须改签名');
+    fs.writeFileSync(file, '{坏表');
+    assert.throws(() => projectProfile(f.root, f.key), /读不了|schema|JSON/i);
+  } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('项目上下文：键、精确名字与 cwd 解析，重名返回候选', () => {
+  const f = projectContextFixture('context-resolve', { docs: false });
+  try {
+    assert.equal(resolveProject(f.root, f.key).key, f.key);
+    assert.equal(resolveProject(f.root, 'repo').key, f.key);
+    assert.equal(resolveProject(f.root, '', { cwd: `${f.repo}/` }).key, f.key);
+    assert.throws(() => resolveProject(f.root, 'rep'), /没有项目/);
+    const other = `${f.base}/other/repo`;
+    fs.mkdirSync(path.join(f.root, 'contextSess002'), { recursive: true });
+    fs.writeFileSync(path.join(f.root, 'contextSess002', 'ledger.json'), JSON.stringify({
+      sessionId: 'contextSess002', runner: 'qoder', cwd: other, builtAt: '2026-11-28T00:00:00.000Z', segments: [],
+    }));
+    assert.throws(() => resolveProject(f.root, 'repo'), (error) => {
+      assert.equal(error.code, 'ambiguous-project');
+      assert.equal(error.candidates.length, 2);
+      return true;
+    });
+  } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('项目上下文：双预算、来源闭合、模型basis与stale记忆守卫', () => {
+  const f = projectContextFixture('context-full');
+  try {
+    const active = recordMistake(f.root, f.key, detectToolError(qoderError({ session: f.sid })));
+    const resolved = recordMistake(f.root, f.key, detectToolError(qoderError({
+      session: f.sid,
+      tool_response: { kind: 'completed', exitCode: 1, stdout: '', stderr: 'SyntaxError: fixture' },
+    })));
+    setMistakeStatus(f.root, f.key, resolved.id, 'resolved', { by: 'test', fix: { type: 'fix', tool: 'Edit', command: '改用夹具修法' } });
+    const pointer = buildProjectPointer(f.root, f.key, { cwd: f.repo, name: f.project.name });
+    assert.ok(pointer.measurement.tokens <= POINTER_TOKEN_BUDGET);
+    assert.ok(pointer.measurement.conservativeTokens <= POINTER_TOKEN_BUDGET);
+    assert.match(pointer.pointer, new RegExp(f.key));
+    const context = buildProjectContext({ root: f.root, project: f.project, now: '2026-11-28T00:00:00.000Z' });
+    assert.equal(context.error, undefined);
+    assert.equal(context.validation.ok, true, JSON.stringify(context.validation));
+    assert.ok(context.validation.measurement.full.tokens <= FULL_TOKEN_BUDGET);
+    assert.ok(context.validation.measurement.full.conservativeTokens <= FULL_TOKEN_BUDGET);
+    assert.match(context.full, /basis=model/);
+    assert.doesNotMatch(context.full, /失效经验：不得进入正文/);
+    assert.equal(context.memory.staleCount, 1);
+    assert.match(context.full, /UnicodeDecodeError/);
+    assert.match(context.full, /改用夹具修法/);
+    assert.equal(context.mistakes[0].id, 'X1');
+    assert.equal(context.mistakes[1].id, 'X2');
+    assert.match(context.mistakes[0].text, /UnicodeDecodeError/);
+    assert.match(context.mistakes[1].text, /改用夹具修法/);
+    assert.ok(active.id);
+    assert.match(context.completedPlans[0].source.anchor, /^doc:\.plan\/PLAN\.md#/);
+    assert.ok(context.sources.some((s) => s.id === context.completedPlans[0].source.id), '已完成计划也必须能在来源组解析');
+    assert.ok(context.sources.some((s) => s.kind === 'doc' && s.anchor.includes('@')));
+    assert.ok(context.sources.some((s) => s.kind === 'memory'));
+    assert.equal(validateProjectContext(context, { root: f.root }).ok, true);
+    const invalid = { ...context, validation: { ...context.validation, ok: false, checks: {} } };
+    const invalidPage = projectPageHtml(projectView(readState(f.root, f.key).state), { key: f.key, context: invalid });
+    assert.match(invalidPage, /未提供失败项/, '无失败明细时不能显示空原因');
+    const cliJson = JSON.parse(execFileSync(process.execPath, ['src/cli.mjs', 'context', '--project', f.key, '--store', f.root, '--json'], { cwd: tools, encoding: 'utf8' }));
+    // CLI 不带 now 时按真实时钟生成（扫描行会写当天日期），拿同口径的库内结果对比，
+    // 不能拿上面 now=2026-11-28 的确定性结果去比——那会让这条用例随日期腐坏。
+    const live = buildProjectContext({ root: f.root, project: f.project });
+    assert.equal(cliJson.pointer, live.pointer);
+    assert.equal(cliJson.full, live.full);
+    assert.deepEqual(cliJson.validation.checks, live.validation.checks);
+    const cliText = execFileSync(process.execPath, ['src/cli.mjs', 'context', '--project', f.key, '--store', f.root], { cwd: tools, encoding: 'utf8' });
+    assert.equal(cliText, live.full);
+    const cliPointer = execFileSync(process.execPath, ['src/cli.mjs', 'context', '--project', f.key, '--store', f.root, '--mode', 'pointer'], { cwd: tools, encoding: 'utf8' });
+    assert.equal(cliPointer, `${live.pointer}\n`);
+    fs.appendFileSync(path.join(f.repo, 'tool', 'MECHANISM.md'), '\n新章节。\n');
+    const stale = validateProjectContext(context, { root: f.root });
+    assert.equal(stale.ok, false);
+    assert.ok(stale.stale.some((s) => s.anchor.startsWith('doc:tool/MECHANISM.md#')));
+  } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('D1.5：模型/事实来源与有效/失效正交，无证据不进入正文、注入或导出', async () => {
+  const f = projectContextFixture('d15-memory-envelope');
+  try {
+    const file = path.join(projectMemoryDir(f.root, f.key), 'memories.json');
+    const table = JSON.parse(fs.readFileSync(file, 'utf8'));
+    table.entries.push(
+      { id: 'M03', class: '规则', text: '无证据规则：不得注入。', basis: 'factual', evidence: [] },
+      { id: 'M04', class: '规则', text: '未核验事实：不得注入。', basis: 'factual', validity: 'unverified', evidence: [{ sid: f.sid, rid: 'R01' }] },
+      { id: 'M05', class: '规则', text: '过期模型：不得注入。', basis: 'model', validity: 'stale', evidence: [{ sid: f.sid, rid: 'R01' }] },
+    );
+    fs.writeFileSync(file, JSON.stringify(table));
+    const context = buildProjectContext({ root: f.root, project: f.project });
+    assert.equal(context.memory.staleCount, 4);
+    assert.equal(context.memory.excluded.find((e) => e.id === 'M03').validity, 'unverified');
+    assert.equal(context.memory.excluded.find((e) => e.id === 'M04').basis, 'factual');
+    assert.equal(context.memory.excluded.find((e) => e.id === 'M05').validity, 'stale');
+    assert.doesNotMatch(context.full, /无证据规则|未核验事实|过期模型|失效经验/);
+    const profile = projectProfile(f.root, f.key);
+    assert.equal(profile.project['规则'].length, 0);
+    assert.equal(profile.excluded.project.length, 4);
+    const cli = JSON.parse(execFileSync(process.execPath, ['src/cli.mjs', 'context', '--project', f.key, '--store', f.root, '--json'], { cwd: tools, encoding: 'utf8' }));
+    assert.deepEqual(cli.memory, context.memory);
+    assert.deepEqual(cli.plan.scopeCounts, context.plan.scopeCounts);
+    const { collabBrief } = await import('../src/memories.mjs');
+    const brief = collabBrief(f.root, f.key, { context: '规则' });
+    assert.ok(!brief.some((e) => /不得注入/.test(e.text)));
+    writeProjectExports(f.root, f.project);
+    const exported = fs.readFileSync(exportPaths(f.root, f.project).progress, 'utf8');
+    assert.doesNotMatch(exported, /无证据规则|未核验事实|过期模型/);
+    const page = projectPageHtml(projectView(readState(f.root, f.key).state), { key: f.key, context, insights: { experience: projectExperience(f.root, f.key), profile } });
+    const pageData = JSON.parse(page.match(/<script id="data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+    assert.equal(pageData.view.insights.profile.excluded.project.length, 4);
+    assert.match(page, /失效或无证据/);
+  } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('D1.5：协作注入只读取证据引用账本，无关坏账本不影响有效画像', async () => {
+  const base = fixture('d15-collab-targeted-evidence');
+  const root = path.join(base, 'store');
+  const key = 'p-d15-collab';
+  const sid = 'd15collab00001';
+  const memberDir = path.join(root, sid);
+  const projectDir = path.join(projectMemoryDir(root, key));
+  fs.mkdirSync(memberDir, { recursive: true });
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.mkdirSync(userMemoryDir(root), { recursive: true });
+  fs.writeFileSync(path.join(memberDir, 'ledger.json'), JSON.stringify({ sessionId: sid, segments: [{ id: 'S01', contentHash: 'abcdef123456' }] }));
+  fs.writeFileSync(path.join(memberDir, 'claims.json'), JSON.stringify({ S01: { basis: 'verified', text: '先做导出' } }));
+  const evidence = [{ project: key, sid, seg: 'S01', hash: 'abcdef123456', kind: 'claim', quote: '先做导出' }];
+  fs.writeFileSync(path.join(projectDir, 'memories.json'), JSON.stringify({ schema: MEMORIES_SCHEMA, scope: 'project', project: key, revision: 1,
+    entries: [{ id: 'M01', class: '规则', text: '只读有效项目规则。', evidence }, { id: 'M02', class: '规则', text: '锚点失效规则。', evidence: [{ ...evidence[0], hash: '000000000000' }] }, { id: 'M03', class: '规则', text: '越界证据规则。', evidence: [{ ...evidence[0], sid: '../outside' }] }] }));
+  fs.writeFileSync(path.join(userMemoryDir(root), 'memories.json'), JSON.stringify({ schema: MEMORIES_SCHEMA, scope: 'user', revision: 1,
+    entries: [{ id: 'U01', class: '画像', dimension: '验收', text: '只读有效用户画像。', evidence }] }));
+  const brokenDir = path.join(root, 'unrelated-broken-ledger');
+  fs.mkdirSync(brokenDir, { recursive: true });
+  fs.writeFileSync(path.join(brokenDir, 'ledger.json'), '{broken');
+  const { collabBrief } = await import('../src/memories.mjs');
+  const rows = collabBrief(root, key, { scenes: ['build'] });
+  assert.ok(rows.some((e) => e.text === '只读有效项目规则。'));
+  assert.ok(rows.some((e) => e.text === '只读有效用户画像。'));
+  assert.ok(!rows.some((e) => e.text === '锚点失效规则。'));
+  assert.ok(!rows.some((e) => e.text === '越界证据规则。'));
+});
+
+test('项目上下文 D1.2：真实当前标题、最新 progress 与唯一下一步同源', () => {
+  const f = projectContextFixture('context-d12-current');
+  try {
+    fs.writeFileSync(path.join(f.repo, '.plan', 'PLAN.md'), '# PLAN\n\n## 当前：D1.2 当前计划与 coverage\n统一读模型。\n\n## 下一步\n- 执行 D1.2 契约夹具。\n');
+    fs.writeFileSync(path.join(f.repo, '.plan', 'progress.md'), '# progress\n\n## 2026-11-27\n- 仍在 D1.1。\n\n## 2026-11-29\n- D1.2 已开始。\n');
+    f.state.milestones[0].short = '当前计划';
+    f.state.tasks = [
+      { id: 'PT001', milestoneId: 'PM001', title: '冻结契约', short: '冻结契约', status: 'active', scopeBasis: { kind: 'approved-plan' }, dependsOn: [], acceptance: [], nextAction: '落地 D1.2 读模型' },
+      { id: 'PT002', milestoneId: 'PM001', title: '后置任务', short: '后置任务', status: 'planned', scopeBasis: { kind: 'approved-plan' }, dependsOn: ['PT001'], acceptance: [], nextAction: '等 PT001 完成后再做' },
+      { id: 'PT003', milestoneId: 'PM001', title: '范围外建议', short: '范围外建议', status: 'active', scopeBasis: { kind: 'model-suggestion' }, dependsOn: [], acceptance: [], nextAction: '不得抢下一步' },
+    ];
+    writeState(f.root, f.key, f.state);
+    const context = buildProjectContext({ root: f.root, project: f.project });
+    assert.equal(context.plan.current.status, 'ready');
+    assert.equal(context.plan.current.text, 'D1.2 当前计划与 coverage');
+    assert.match(context.plan.plannedNext.text, /D1\.2 契约夹具/);
+    assert.equal(context.plan.progress.date, '2026-11-29');
+    assert.match(context.plan.progress.text, /D1\.2 已开始/);
+    assert.doesNotMatch(context.plan.progress.text, /D1\.1/);
+    assert.equal(context.plan.next.status, 'ready');
+    assert.equal(context.plan.next.taskId, 'PT001');
+    assert.equal(context.plan.next.selectedCount, 1);
+    assert.match(context.plan.next.text, /落地 D1\.2 读模型/);
+    assert.equal(context.plan.outOfScope.length, 1);
+    assert.equal(context.plan.outOfScope[0].id, 'PT003');
+    assert.equal(context.plan.status, 'ready');
+    assert.equal(context.coverage.find((row) => row.id === 'where').status, 'ready');
+    assert.equal(context.coverage.find((row) => row.id === 'next').status, 'ready');
+    assert.deepEqual(COVERAGE_STATES, ['ready', 'partial', 'missing', 'conflicting', 'stale', 'unknown']);
+    assert.ok(context.coverage.every((row) => COVERAGE_STATES.includes(row.status)));
+    assert.ok(context.coverage.every((row) => row.status !== 'covered'));
+    const cli = JSON.parse(execFileSync(process.execPath, ['src/cli.mjs', 'context', '--project', f.key, '--store', f.root, '--json'], { cwd: tools, encoding: 'utf8' }));
+    assert.deepEqual(cli.plan, context.plan);
+    assert.deepEqual(cli.coverage, context.coverage);
+
+    writeProjectContextCache(f.root, f.key, context);
+    fs.appendFileSync(path.join(f.repo, '.plan', 'PLAN.md'), '\n计划已变化。\n');
+    const cache = readProjectContextCache(f.root, f.key);
+    assert.equal(cache.stale, true);
+    const page = projectPageHtml(projectView(readState(f.root, f.key).state), { key: f.key, context: cache.context, contextCache: cache });
+    const pageData = JSON.parse(page.match(/<script id="data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+    assert.equal(pageData.contextCache.stale, true, 'stale 夹具必须传到页面');
+    assert.match(page, /contextCache && contextCache\.stale\) return 'stale'/, '页面覆盖状态必须显式降为 stale');
+  } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('项目上下文 D1.2：缺 PLAN 与缺动作是显式缺口，不借 remaining 冒充', () => {
+  const f = projectContextFixture('context-d12-missing', { docs: false });
+  try {
+    const context = buildProjectContext({ root: f.root, project: f.project });
+    assert.equal(context.plan.status, 'missing');
+    assert.equal(context.plan.current.status, 'missing');
+    assert.equal(context.plan.plannedNext.status, 'missing');
+    assert.equal(context.plan.next.taskId, 'PT001');
+    assert.equal(context.plan.next.field, 'nextAction');
+    assert.equal(context.plan.next.valueState, 'missing');
+    assert.equal(context.plan.next.status, 'missing');
+    assert.doesNotMatch(context.plan.next.text, /补定向测试/);
+    assert.equal(context.coverage.find((row) => row.id === 'where').status, 'missing');
+    assert.equal(context.coverage.find((row) => row.id === 'next').status, 'missing');
+    assert.match(context.full, /当前计划缺失/);
+    assert.match(context.full, /下一步缺失/);
+  } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('项目上下文 D1.2：阶段冲突不自动选边，planned 仅依赖完成时入选', () => {
+  const f = projectContextFixture('context-d12-conflict');
+  try {
+    fs.writeFileSync(path.join(f.repo, '.plan', 'PLAN.md'), '# PLAN\n\n## 当前：D1.2 当前计划\n统一读模型。\n\n## 下一步\n- 完成 D1.2。\n');
+    fs.writeFileSync(path.join(f.repo, '.plan', 'progress.md'), '# progress\n\n## 2026-11-29\n- 已进入 D1.3。\n');
+    let context = buildProjectContext({ root: f.root, project: f.project });
+    assert.equal(context.plan.status, 'conflicting');
+    assert.equal(context.plan.conflicts.length, 1);
+    assert.match(context.plan.conflicts[0].message, /阶段不一致/);
+    assert.equal(context.coverage.find((row) => row.id === 'where').status, 'conflicting');
+
+    f.state.milestones[0].short = '依赖选择';
+    f.state.tasks = [
+      { id: 'PT001', milestoneId: 'PM001', title: '地基', short: '地基', status: 'done', scopeBasis: { kind: 'approved-plan' }, dependsOn: [], acceptance: [{ id: 'A1', condition: '测试通过', kind: 'test', result: 'pass', evidence: [{ ref: 'fixture' }] }], result: '地基已完成' },
+      { id: 'PT002', milestoneId: 'PM001', title: '可执行', short: '可执行', status: 'planned', scopeBasis: { kind: 'approved-plan' }, dependsOn: ['PT001'], acceptance: [], nextAction: '接入 D1.2 CLI' },
+      { id: 'PT003', milestoneId: 'PM001', title: '后置', short: '后置', status: 'planned', scopeBasis: { kind: 'approved-plan' }, dependsOn: ['PT002'], acceptance: [], nextAction: '不得越过 PT002' },
+    ];
+    writeState(f.root, f.key, f.state);
+    context = buildProjectContext({ root: f.root, project: f.project });
+    assert.equal(context.plan.next.status, 'ready');
+    assert.equal(context.plan.next.taskId, 'PT002');
+    assert.equal(context.plan.next.selectedCount, 1);
+
+    f.state.tasks.push({ id: 'PT004', milestoneId: 'PM001', title: '受阻', short: '受阻', status: 'blocked', scopeBasis: { kind: 'approved-plan' }, dependsOn: [], acceptance: [], blocker: null, nextAction: '不得用下一步顶替阻塞' });
+    writeState(f.root, f.key, f.state);
+    context = buildProjectContext({ root: f.root, project: f.project });
+    assert.equal(context.plan.next.taskId, 'PT004');
+    assert.equal(context.plan.next.field, 'blocker');
+    assert.equal(context.plan.next.valueState, 'unknown');
+    assert.equal(context.plan.next.status, 'unknown');
+    assert.doesNotMatch(context.plan.next.text, /不得用下一步顶替阻塞/);
+
+    fs.writeFileSync(path.join(f.repo, '.plan', 'PLAN.md'), '# PLAN\n\n## 当前：D1.2\n甲。\n\n## 当前阶段：D1.3\n乙。\n\n## 下一步\n- 先裁决。\n');
+    context = buildProjectContext({ root: f.root, project: f.project });
+    assert.equal(context.plan.current.status, 'conflicting');
+    assert.ok(context.plan.conflicts.some((conflict) => conflict.kind === 'multiple-current'));
+    assert.equal(context.plan.status, 'conflicting');
+  } finally { fs.rmSync(f.base, { recursive: true, force: true }); }
+});
+
+test('项目上下文：无文档明确缺口，超预算拒绝伪完整包', () => {
+  const empty = projectContextFixture('context-empty', { docs: false });
+  try {
+    const context = buildProjectContext({ root: empty.root, project: empty.project });
+    assert.equal(context.validation.ok, true, JSON.stringify(context.validation));
+    assert.match(context.full, /项目说明缺失/);
+    assert.match(context.full, /架构说明缺失/);
+    assert.ok(context.coverage.some((c) => c.status === 'partial'));
+  } finally { fs.rmSync(empty.base, { recursive: true, force: true }); }
+
+  const huge = projectContextFixture('context-budget');
+  try {
+    fs.writeFileSync(path.join(huge.repo, '.plan', 'progress.md'), `# progress\n\n## 2026-11-28\n- ${'长'.repeat(900)}\n`);
+    const context = buildProjectContext({ root: huge.root, project: huge.project });
+    assert.equal(context.full, null);
+    assert.equal(context.error.code, 'context-budget');
+    assert.equal(context.validation.checks.fullBudget, false);
+    assert.throws(() => buildProjectPointer(huge.root, huge.key, { cwd: huge.repo, name: '项'.repeat(100) }), { code: 'context-budget' });
+  } finally { fs.rmSync(huge.base, { recursive: true, force: true }); }
+});
+
+test('项目上下文：估算口径稳定，生成器不含本机仓库硬编码', () => {
+  assert.equal(estimateContextTokens('中文ab'), 3);
+  assert.equal(estimateConservativeContextTokens('中文ab'), 4);
+  const source = fs.readFileSync(fileURLToPath(new URL('../src/project-context.mjs', import.meta.url)), 'utf8');
+  assert.doesNotMatch(source, /C:[\/]Users[\/]Administrator|D:[\/]mycode/);
+});
+
+test('项目上下文：自动注入只替换为短 pointer，worker 缓存按项目失效', async () => {
+  const f = projectContextFixture('context-injection-cache');
+  const { createRefresh } = await import('../src/refresh.mjs');
+  const mgr = createRefresh();
+  try {
+    const line = projectBriefLine(f.root, f.repo);
+    assert.ok(line, '有项目状态就要给 pointer');
+    assert.match(line, new RegExp(f.key));
+    assert.match(line, /convledger context --project/);
+    assert.doesNotMatch(line, /项目任务|欠项/);
+    assert.ok(tok(line) <= POINTER_TOKEN_BUDGET, `pointer 实际注入 ${tok(line)} tok`);
+
+    const detail = await mgr.getProjectDetail(f.root, f.key, { project: f.project });
+    assert.ok(detail.payload.context?.full, detail.payload.context?.error?.message || 'worker 没生成完整上下文');
+    assert.equal(detail.payload.context.project.key, f.key);
+    const cache = readProjectContextCache(f.root, f.key);
+    assert.ok(cache?.context?.full, '完整包没有按项目落盘');
+    assert.equal(cache.context.tasks, undefined, '上下文缓存不携带任务全表');
+    assert.equal(cache.context.events, undefined, '上下文缓存不携带事件全表');
+    assert.equal(cache.stale, false);
+    assert.equal(cache.valid, true);
+
+    const mechanism = path.join(f.repo, 'tool', 'MECHANISM.md');
+    fs.appendFileSync(mechanism, '\n来源已变化。\n');
+    assert.equal(readProjectContextCache(f.root, f.key).stale, true, '文档源变化后旧缓存必须标失效');
+
+    writeProjectContextCache(f.root, f.key, buildProjectContext({ root: f.root, project: f.project }));
+    assert.equal(readProjectContextCache(f.root, f.key).stale, false);
+    const state = readState(f.root, f.key).state;
+    state.revision++;
+    writeState(f.root, f.key, state);
+    assert.equal(readProjectContextCache(f.root, f.key).stale, true, '任务 revision 变化后旧缓存必须标失效');
+
+    const mapSrc = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+    const workerSrc = fs.readFileSync(new URL('../src/refresh-worker.mjs', import.meta.url), 'utf8');
+    assert.doesNotMatch(mapSrc, /buildProjectContext\(/, '主线程不许内联生成完整项目包');
+    assert.match(workerSrc, /buildProjectContext\(/, '完整项目包必须由 worker 生成');
+    assert.doesNotMatch(mapSrc, /projectContextSignature\(|readProjectContextCache\(/, '项目轮询不得在主线程做内容哈希、git 或缓存校验');
+    assert.match(workerSrc, /readProjectContextCache\(/, '缓存校验与元数据由 worker 返回');
+  } finally {
+    mgr.stop();
+    fs.rmSync(f.base, { recursive: true, force: true });
+  }
+});
+
+test('MCP：握手、工具面 ≤12、错误走 isError、未知方法有码', async () => {
+  // 宿主注册的就是这个入口：直接 `node src/mcp.mjs` 必须自己起服务，
+  // 只导出不启动会在宿主里表现为 connect_failed。
+  const bin = fileURLToPath(new URL('../src/mcp.mjs', import.meta.url));
+  const repo = path.resolve(tools, '..');
+  const project = projectsOf(`${tools}/out/store`, { withSteps: false }).projects.find((p) => normCwd(p.root) === normCwd(repo));
+  assert.ok(project, '校准项目应在默认 store 中');
+  const payload = [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
+    { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'ledger_find', arguments: {} } },
+    { jsonrpc: '2.0', id: 4, method: 'nope' },
+    { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'ledger_steps', arguments: { cwd: 'Z:/nope' } } },
+    { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'ledger_guard', arguments: { action: 'list', cwd: repo } } },
+    { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'ledger_context', arguments: { project: project.key, cwd: repo } } },
+    { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'ledger_context', arguments: { project: project.key, cwd: repo, mode: 'pointer' } } },
+    { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'ledger_sync', arguments: { action: 'progress', project: project.key, cwd: repo } } },
+  ].map((m) => JSON.stringify(m)).join('\n') + '\n';
+  const out = await new Promise((res, rej) => {
+    const c = spawn(process.execPath, [bin, 'mcp'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let b = '', e = '';
+    c.stdout.setEncoding('utf8');
+    c.stderr.setEncoding('utf8');
+    c.stdout.on('data', (d) => { b += d; });
+    c.stderr.on('data', (d) => { e += d; });
+    c.on('error', rej);
+    c.on('close', (code) => (code === 0 ? res(b) : rej(new Error(`mcp exit ${code}: ${e}`))));
+    c.stdin.write(payload);
+    c.stdin.end();
+  });
+  const rows = out.trim().split('\n').map((l) => JSON.parse(l));
+  const by = new Map(rows.map((r) => [r.id, r]));
+  assert.equal(by.get(1).result.serverInfo.name, 'convledger');
+  const toolList = by.get(2).result.tools;
+  assert.equal(toolList.length, 12, '工具面固定 12 个（读 7 + 写 4 + 错题守卫 1）');
+  assert.ok(toolList.some((t) => t.name === 'ledger_guard'), '缺 ledger_guard 自报/回执入口');
+  assert.ok(toolList.some((t) => t.name === 'ledger_context'), '缺 ledger_context 按需项目包入口');
+  for (const t of toolList) {
+    assert.ok(t.name.startsWith('ledger_'), `${t.name} 要有 ledger_ 前缀`);
+    assert.ok(t.description.length <= 60, `${t.name} 的描述超过 60 字`);
+  }
+  assert.equal(by.get(3).result.isError, true, '缺 query 要走 isError，不是协议错误');
+  assert.equal(by.get(4).error.code, -32601);
+  assert.equal(by.get(5).result.isError, true, '坏 cwd 要在工具层报错，不能落到协议层');
+  assert.notEqual(by.get(6).result.isError, true, 'ledger_guard list 不该报错');
+  assert.notEqual(by.get(7).result.isError, true, by.get(7).result.content?.[0]?.text);
+  assert.match(by.get(7).result.content[0].text, /^# 项目上下文/);
+  const cliContext = JSON.parse(execFileSync(process.execPath, ['src/cli.mjs', 'context', '--project', project.key, '--json'], { cwd: tools, encoding: 'utf8', maxBuffer: BIG_BUF }));
+  assert.deepEqual(by.get(7).result.structuredContent.plan, cliContext.plan, 'MCP 当前计划必须与 CLI JSON 同源');
+  assert.deepEqual(by.get(7).result.structuredContent.coverage, cliContext.coverage, 'MCP coverage 必须与 CLI JSON 同源');
+  assert.deepEqual(by.get(7).result.structuredContent.memory, cliContext.memory, 'MCP 记忆信封与有效集必须与 CLI JSON 同源');
+  assert.deepEqual(by.get(7).result.structuredContent.scopeCounts, cliContext.scopeCounts, 'MCP 范围计数必须与 CLI JSON 同源');
+  assert.notEqual(by.get(8).result.isError, true, by.get(8).result.content?.[0]?.text);
+  assert.match(by.get(8).result.content[0].text, new RegExp(`convledger context --project ${project.key}`));
+  const cliProgress = JSON.parse(execFileSync(process.execPath, ['src/cli.mjs', 'progress', '--project', project.key, '--json'], { cwd: tools, encoding: 'utf8', maxBuffer: BIG_BUF }));
+  assert.notEqual(by.get(9).result.isError, true, by.get(9).result.content?.[0]?.text);
+  assert.deepEqual(by.get(9).result.structuredContent, cliProgress, 'MCP 结构化结果必须与 CLI JSON 同源，不能靠截断文本传递');
+  if (by.get(9).result.content[0].text.length > 4000) assert.match(by.get(9).result.content[0].text, /structuredContent 保留完整 JSON/);
+});
+
+test('MCP：--check 列出工具，宿主注册只动 mcpServers.convledger', () => {
+  const bin = fileURLToPath(new URL('../bin/convledger.mjs', import.meta.url));
+  const inst = fileURLToPath(new URL('../hooks/install.mjs', import.meta.url));
+  const check = JSON.parse(execFileSync(process.execPath, [bin, 'mcp', '--check', '--json'], { encoding: 'utf8' }));
+  assert.equal(check.tools.length, 12);
+  assert.equal(check.schema, 'convledger-mcp/1');
+
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-mcp-inst-'));
+  const qdir = path.join(base, '.qoder');
+  fs.mkdirSync(qdir);
+  const qfile = path.join(qdir, 'settings.json');
+  fs.writeFileSync(qfile, JSON.stringify({ theme: 'dark', mcpServers: { other: { command: 'x' } } }));
+  const env = { ...process.env, QODER_CONFIG_DIR: qdir };
+  execFileSync(process.execPath, [inst, '--client', 'qoder', '--mcp'], { env, encoding: 'utf8' });
+  let s = JSON.parse(fs.readFileSync(qfile, 'utf8'));
+  assert.ok(s.mcpServers.convledger, 'Qoder 要注册 convledger');
+  assert.equal(s.mcpServers.other.command, 'x', '别人的 MCP 服务不许动');
+  assert.equal(s.theme, 'dark', '其它顶层键不许动');
+  execFileSync(process.execPath, [inst, '--client', 'qoder', '--no-mcp'], { env, encoding: 'utf8' });
+  s = JSON.parse(fs.readFileSync(qfile, 'utf8'));
+  assert.equal(s.mcpServers.convledger, undefined, '--no-mcp 要摘干净');
+  assert.ok(s.mcpServers.other, '别人的服务还在');
+
+  const cdir = path.join(base, '.claude');
+  fs.mkdirSync(cdir);
+  fs.writeFileSync(path.join(cdir, 'settings.json'), '{}');
+  const cfile = path.join(cdir, '.claude.json');
+  fs.writeFileSync(cfile, JSON.stringify({ mcpServers: { other: { command: 'y' } } }));
+  const cenv = { ...process.env, CLAUDE_CONFIG_DIR: cdir };
+  execFileSync(process.execPath, [inst, '--client', 'claude-code', '--mcp'], { env: cenv, encoding: 'utf8' });
+  const c = JSON.parse(fs.readFileSync(cfile, 'utf8'));
+  assert.equal(c.mcpServers.convledger.type, 'stdio', 'Claude Code 的 MCP 条目要带 type=stdio');
+  assert.equal(c.mcpServers.other.command, 'y');
+
+  // WorkBuddy：独立 mcp.json，形状同 mcpServers
+  const wdir = path.join(base, '.workbuddy');
+  fs.mkdirSync(wdir);
+  const wfile = path.join(wdir, 'mcp.json');
+  fs.writeFileSync(wfile, JSON.stringify({ mcpServers: { other: { command: 'z' } } }));
+  const wenv = { ...process.env, WORKBUDDY_CONFIG_DIR: wdir };
+  execFileSync(process.execPath, [inst, '--client', 'workbuddy', '--mcp', '--mcp-only'], { env: wenv, encoding: 'utf8' });
+  let w = JSON.parse(fs.readFileSync(wfile, 'utf8'));
+  assert.equal(w.mcpServers.convledger.command, 'node');
+  assert.equal(w.mcpServers.other.command, 'z');
+  execFileSync(process.execPath, [inst, '--client', 'workbuddy', '--no-mcp', '--mcp-only'], { env: wenv, encoding: 'utf8' });
+  w = JSON.parse(fs.readFileSync(wfile, 'utf8'));
+  assert.equal(w.mcpServers.convledger, undefined);
+  assert.ok(w.mcpServers.other);
+
+  // OpenCode：jsonc 文本插入/删除，注释与其它键原样
+  const odir = path.join(base, 'opencode');
+  fs.mkdirSync(odir);
+  const ofile = path.join(odir, 'opencode.jsonc');
+  fs.writeFileSync(ofile, '{\n  // keep\n  "mcp": {\n    "other": { "type": "local", "command": ["x"] }\n  },\n  "theme": "dark"\n}\n');
+  const oenv = { ...process.env, OPENCODE_CONFIG_DIR: odir };
+  execFileSync(process.execPath, [inst, '--client', 'opencode', '--mcp', '--mcp-only'], { env: oenv, encoding: 'utf8' });
+  let o = fs.readFileSync(ofile, 'utf8');
+  assert.match(o, /"convledger"\s*:/);
+  assert.match(o, /"other"\s*:/);
+  assert.match(o, /\/\/ keep/, 'MCP 写入不许吃掉注释');
+  assert.match(o, /"theme": "dark"/);
+  execFileSync(process.execPath, [inst, '--client', 'opencode', '--no-mcp', '--mcp-only'], { env: oenv, encoding: 'utf8' });
+  o = fs.readFileSync(ofile, 'utf8');
+  assert.doesNotMatch(o, /"convledger"\s*:/);
+  assert.match(o, /"other"\s*:/);
+  assert.match(o, /\/\/ keep/);
+
+  // Codex：config.toml 追加/摘掉带标记的表
+  const xdir = path.join(base, 'codex');
+  fs.mkdirSync(xdir);
+  const xfile = path.join(xdir, 'config.toml');
+  fs.writeFileSync(xfile, "[projects.'D:\\\\demo']\ntrust_level = \"trusted\"\n");
+  const xenv = { ...process.env, CODEX_HOME: xdir };
+  execFileSync(process.execPath, [inst, '--client', 'codex', '--mcp', '--mcp-only'], { env: xenv, encoding: 'utf8' });
+  let x = fs.readFileSync(xfile, 'utf8');
+  assert.match(x, /\[mcp_servers\.convledger\]/);
+  assert.match(x, /trust_level = "trusted"/);
+  execFileSync(process.execPath, [inst, '--client', 'codex', '--no-mcp', '--mcp-only'], { env: xenv, encoding: 'utf8' });
+  x = fs.readFileSync(xfile, 'utf8');
+  assert.doesNotMatch(x, /\[mcp_servers\.convledger\]/);
+  assert.match(x, /trust_level = "trusted"/);
+
+  // Trae CN：用户级 User/mcp.json，根 mcpServers
+  const tdir = path.join(base, 'appdata');
+  fs.mkdirSync(path.join(tdir, 'Trae CN', 'User'), { recursive: true });
+  const tenv = { ...process.env, APPDATA: tdir };
+  const tfile = path.join(tdir, 'Trae CN', 'User', 'mcp.json');
+  execFileSync(process.execPath, [inst, '--client', 'trae-cn', '--mcp'], { env: tenv, encoding: 'utf8' });
+  assert.equal(JSON.parse(fs.readFileSync(tfile, 'utf8')).mcpServers.convledger.command, 'node');
+  execFileSync(process.execPath, [inst, '--client', 'trae-cn', '--no-mcp'], { env: tenv, encoding: 'utf8' });
+  assert.equal(JSON.parse(fs.readFileSync(tfile, 'utf8')).mcpServers?.convledger, undefined);
+
+  // CodeBuddy：用户级 ~/.codebuddy.json（Claude Code 兼容）
+  const bdir = path.join(base, 'codebuddy-home');
+  fs.mkdirSync(bdir);
+  const benv = { ...process.env, CODEBUDDY_HOME: bdir };
+  const bfile = path.join(bdir, '.codebuddy.json');
+  execFileSync(process.execPath, [inst, '--client', 'codebuddy', '--mcp'], { env: benv, encoding: 'utf8' });
+  assert.equal(JSON.parse(fs.readFileSync(bfile, 'utf8')).mcpServers.convledger.command, 'node');
+  execFileSync(process.execPath, [inst, '--client', 'codebuddy', '--no-mcp'], { env: benv, encoding: 'utf8' });
+  assert.equal(JSON.parse(fs.readFileSync(bfile, 'utf8')).mcpServers?.convledger, undefined);
+
+  // Skill：Trae / CodeBuddy 的 skills 落点也能装/卸（未适配家不等于不能装 Skill）
+  const sdir = path.join(base, 'skill-tests');
+  const traeDir = path.join(sdir, 'trae');
+  const cbHome = path.join(sdir, 'cb');
+  fs.mkdirSync(traeDir, { recursive: true });
+  fs.mkdirSync(cbHome, { recursive: true });
+  const senv = { ...process.env, TRAE_CONFIG_DIR: traeDir, CODEBUDDY_HOME: cbHome };
+  const ski = fileURLToPath(new URL('../skill/install.mjs', import.meta.url));
+  execFileSync(process.execPath, [ski, '--client', 'trae-cn'], { env: senv, encoding: 'utf8' });
+  execFileSync(process.execPath, [ski, '--client', 'codebuddy'], { env: senv, encoding: 'utf8' });
+  const traeSkill = path.join(traeDir, 'skills', 'convledger', 'SKILL.md');
+  const cbSkill = path.join(cbHome, '.codebuddy', 'skills', 'convledger', 'SKILL.md');
+  assert.ok(fs.existsSync(traeSkill), 'Trae 的 skill 要装到 ~/.trae-cn/skills');
+  assert.ok(fs.existsSync(cbSkill), 'CodeBuddy 的 skill 要装到 ~/.codebuddy/skills');
+  execFileSync(process.execPath, [ski, '--client', 'trae-cn', '--remove'], { env: senv, encoding: 'utf8' });
+  execFileSync(process.execPath, [ski, '--client', 'codebuddy', '--remove'], { env: senv, encoding: 'utf8' });
+  assert.ok(!fs.existsSync(traeSkill) && !fs.existsSync(cbSkill), 'Skill 也要能摘干净');
+});
+
 test('LLM 后端：只给一个 key 就能接——脱敏、挑模型、认路径、key 不进库', () => {
   // key 出现在任何回执里都必须是脱敏的
-  assert.equal(maskKey('test-abcdefghijklmnop'), 'tes…mnop');
+  assert.equal(maskKey('sk-abcdefghijklmnop'), 'sk-…mnop');
   assert.equal(maskKey('short'), 'sh…');
   assert.equal(maskKey(''), '（未设置）');
   // 补账不需要旗舰：优先便宜快的
@@ -5890,6 +9649,76 @@ test('LLM 后端：只给一个 key 就能接——脱敏、挑模型、认路�
   assert.equal(pickModel(['gpt-4o', 'mini']), 'mini');
   assert.equal(pickModel(['only-one']), 'only-one');
   assert.equal(pickModel([]), null);
+  // OmniRoute：名字里带 flash 不代表可用（dva 要 Devin 沙箱、zc 要 zcode）；
+  // 优先它自己的 auto 路由，其次任何 auto/*，别被目录里的桥接模型骗走。
+  assert.equal(isOmniRoute({ provider: 'omni-route' }), true);
+  assert.equal(isOmniRoute({ baseURL: 'http://127.0.0.1:20128/v1' }), true);
+  assert.equal(isOmniRoute({ baseURL: 'https://api.deepseek.com/v1' }), false);
+  assert.equal(pickModel(['dva/glm-5-3-flash-max', 'auto/best-chat', 'auto'], { provider: 'omni-route' }), 'auto');
+  assert.equal(pickModel(['dva/glm-5-3-flash-max', 'auto/best-chat'], { baseURL: 'http://127.0.0.1:20128/v1' }), 'auto/best-chat');
+  assert.equal(timeoutFor({ provider: 'omni-route' }, 'test'), 120000);
+  // 后台专用：Pro/Ultra/Max/K3 这类旗舰一律不用于补账/画像，优先 Flash/Free/免费组。
+  // 用合成数据测判据，不写死具体模型白名单——新出的 Flash 自动便宜、新出的 Pro 自动排除。
+  assert.equal(pickCheapModel(['vendor/pro-2', 'vendor/flash-1']), 'vendor/flash-1');
+  assert.equal(pickCheapModel(['vendor/k3', 'vendor/ultra', 'vendor/max']), null);
+  assert.equal(pickCheapModel(['vendor/k3-flash']), null, '名字里同时有贵和便宜特征时，贵的赢');
+  assert.equal(pickCheapModel(['vendor/flash', 'vendor/free-flash']), 'vendor/free-flash', 'Free 比 Flash 更省');
+  assert.equal(pickCheapModel(['group/kimi', 'group/flash'], { modelInfo: { 'group/kimi': { provider: 'kimi' }, 'group/flash': { provider: 'our-free-model' } } }), 'group/flash', 'group/ 不全是免费：旗舰组要排除');
+  assert.equal(pickCheapModel(['weird/freegroup'], { modelInfo: { 'weird/freegroup': { provider: 'our-free-model' } } }), 'weird/freegroup', '免费组即使名字无 flash/free 也算便宜');
+  assert.equal(pickCheapModel(['unknown-model-9']), null, '既不便宜也没免费标记的不选，宁可不补也不误花贵模型');
+  assert.equal(pickCheapModel([]), null);
+  // 用户手动弃用：规则之外的兜底，勾选后即使模型本身便宜也不再被后台用
+  assert.equal(pickCheapModel(['a/flash', 'b/k3'], { disabledModels: ['a/flash'] }), null, '弃用后连便宜模型也不能用');
+  assert.equal(pickCheapModel(['a/flash', 'b/free'], { disabledModels: ['a/flash'] }), 'b/free', '弃用一个后还能挑另一个便宜的');
+  assert.equal(pickCheapModel(['a/flash'], { disabledModels: ['a/flash', 'a/flash'] }), null, '弃用表去重不影响判定');
+  const llmSrc = fs.readFileSync(new URL('../src/llm.mjs', import.meta.url), 'utf8');
+  assert.match(llmSrc, /export function setModelPolicy/, '要有原子更新弃用与允许清单的写入口');
+  assert.match(llmSrc, /export function setDisabledModels/, '保留只改弃用表的写入口');
+  assert.match(llmSrc, /disabledModels: has\('disabledModels'\)/, '写配置时保留用户弃用表');
+  assert.match(llmSrc, /allowedModels: has\('allowedModels'\)/, '写配置时保留用户显式允许表');
+  assert.match(llmSrc, /enabled: has\('enabled'\)/, '换 Key 不能恢复后台总闸');
+  const mapSrc2 = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+  assert.match(mapSrc2, /Array\.isArray\(body\?\.disabledModels\) \|\| Array\.isArray\(body\?\.allowedModels\)/, '页面写接口要支持两张策略表');
+  assert.match(mapSrc2, /allowedModels: Array\.isArray\(c\.allowedModels\)/, '页面读接口要返回显式允许表');
+  const appJs2 = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.match(appJs2, /function toggleDisabledModel/, '页面要有弃用切换');
+  assert.match(appJs2, /function restoreModel/, '页面要有恢复切换');
+  assert.match(appJs2, /'moffbtn mdisable'/, '弃用小钮要有样式钩子');
+  assert.match(fs.readFileSync(new URL('../src/closeout-auto.mjs', import.meta.url), 'utf8'), /connectionCandidates\(cfg\)/, '后台循环必须跨已接接口校正为合格模型');
+  assert.equal(timeoutFor({ provider: 'omni-route' }, 'chat'), 120000);
+  // Magpie：本机网关按 3425 认，回环免 key；它也会跨账号回退，超时按慢后端给
+  assert.equal(isMagpie({ provider: 'magpie' }), true);
+  assert.equal(isMagpie({ baseURL: 'http://127.0.0.1:3425/v1' }), true);
+  assert.equal(isMagpie({ baseURL: 'http://192.168.1.20:3425/v1' }), true, '远端 Magpie 也认端口');
+  assert.equal(isMagpie({ baseURL: 'http://127.0.0.1:20128/v1' }), false);
+  assert.equal(timeoutFor({ provider: 'magpie' }, 'test'), 60000);
+  assert.equal(timeoutFor({ provider: 'magpie' }, 'chat'), 120000);
+  assert.ok(KNOWN_ENDPOINTS.some((e) => e.id === 'magpie' && /:3425/.test(e.baseURL)), '候选端点表要登记 Magpie');
+  assert.equal(isLoopbackURL('http://127.0.0.1:3425/v1'), true);
+  assert.equal(isLoopbackURL('http://localhost:11434/v1'), true);
+  assert.equal(isLoopbackURL('https://api.deepseek.com/v1'), false);
+  assert.equal(timeoutFor({}, 'test'), 30000);
+  assert.equal(timeoutFor({}, 'chat'), 90000);
+  // 目录里混着图片/音频/嵌入模型：只留能聊天的；没有能力字段的老端点原样保留
+  assert.deepEqual(chatModelIds({ data: [
+    { id: 'chat-a', output_modalities: ['text'] },
+    { id: 'image-a', type: 'image', output_modalities: ['image'] },
+    { id: 'embed-a', type: 'embedding' },
+    { id: 'legacy' },
+  ] }), ['chat-a', 'legacy']);
+  // 每条 Key 底下要显示自己的模型与能力：上下文、思考档位、auto 通道
+  const catalog = modelCatalog({ data: [
+    { id: 'auto/best-chat', owned_by: 'combo', context_length: 400000, max_output_tokens: 8192,
+      capabilities: { reasoning: true, effort_tiers: ['low', 'high'] } },
+    { id: 'plain/model', context_length: 64000 },
+    { id: 'image-x', type: 'image' },
+  ] });
+  assert.deepEqual(catalog.models, ['auto/best-chat', 'plain/model']);
+  assert.equal(catalog.info['auto/best-chat'].auto, true);
+  assert.equal(catalog.info['auto/best-chat'].reasoning, true);
+  assert.deepEqual(catalog.info['auto/best-chat'].effortTiers, ['low', 'high']);
+  assert.equal(catalog.info['auto/best-chat'].context, 400000);
+  assert.equal(catalog.info['plain/model'].auto, undefined);
   // OW Bridge 的 api-key 落点按平台走
   assert.match(bridgeDataDir({ platform: 'win32', env: { APPDATA: 'C:/A' }, home: 'C:/H' }), /Buddy Bridge$/);
   assert.match(bridgeDataDir({ platform: 'darwin', env: {}, home: '/Users/x' }), /Library[\\/]Application Support[\\/]Buddy Bridge$/);
@@ -5897,14 +9726,60 @@ test('LLM 后端：只给一个 key 就能接——脱敏、挑模型、认路�
   // 配置读写：写进去、读回来、能清掉；文件落在 store 下
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-'));
   try {
-    writeLlm(tmp, { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'test-abcdefghijklmnop', model: 'm', provider: 'custom', models: ['m', 'm2'] });
+    writeLlm(tmp, { baseURL: 'http://127.0.0.1:1/v1', apiKey: 'sk-abcdefghijklmnop', model: 'm', provider: 'custom', models: ['m', 'm2'] });
     const back = readLlm(tmp);
     assert.equal(back.configured, true, 'baseURL + apiKey 都在才算接上');
     assert.equal(back.model, 'm');
     assert.deepEqual(back.models, ['m', 'm2']);
     assert.ok(fs.existsSync(path.join(tmp, 'llm.json')), '配置要落成 llm.json');
+    // 只换模型：端点 / key / 钥匙串都留着；OmniRoute 换模型不用重贴 key
+    saveKeyEntry(tmp, { apiKey: 'sk-abcdefghijklmnop', baseURL: 'http://127.0.0.1:20128/v1', provider: 'omni-route',
+      label: 'OmniRoute（本机转接）', model: 'dva/glm-5-3-flash-max', models: ['dva/glm-5-3-flash-max', 'auto/cheap'],
+      modelInfo: { 'auto/cheap': { auto: true, reasoning: true, effortTiers: ['low', 'high'] } } });
+    writeLlm(tmp, { baseURL: 'http://127.0.0.1:20128/v1', apiKey: 'sk-abcdefghijklmnop',
+      model: 'dva/glm-5-3-flash-max', provider: 'omni-route', models: ['dva/glm-5-3-flash-max', 'auto/cheap'],
+      modelInfo: { 'auto/cheap': { auto: true, reasoning: true, effortTiers: ['low', 'high'] } } });
+    const switched = setModel(tmp, 'auto/cheap', { reasoningEffort: 'high' });
+    assert.equal(switched.model, 'auto/cheap');
+    assert.equal(switched.reasoningEffort, 'high');
+    assert.equal(switched.baseURL, 'http://127.0.0.1:20128/v1', '换模型不许动端点');
+    assert.equal(switched.apiKey, 'sk-abcdefghijklmnop', '换模型不许丢 key');
+    const ring = listSavedKeys(tmp).find((k) => k.provider === 'omni-route');
+    assert.equal(ring.model, 'auto/cheap', '钥匙串里的模型也要同步');
+    assert.equal(ring.reasoningEffort, 'high', '思考深度也要同步');
+    assert.deepEqual(ring.models, ['dva/glm-5-3-flash-max', 'auto/cheap'], '每条 Key 要带自己的模型清单');
+    assert.equal(ring.modelInfo['auto/cheap'].auto, true, '每条 Key 要带模型能力元数据');
+    assert.equal(ring.autoRoute, true, '自动路由的 Key 要能认出来');
+    assert.throws(() => setModel(tmp, 'auto'), /免费或低价策略/, '普通 auto 不保证低价，不能作为后台模型');
+    // 再存一条非自动路由的 key；改它的模型/深度不切换当前 key
+    saveKeyEntry(tmp, { apiKey: 'sk-magpie000000000', baseURL: 'http://127.0.0.1:8000/v1', provider: 'custom',
+      label: 'MagPie', model: 'magpie-chat', models: ['magpie-chat', 'magpie-flash'] });
+    const magpieId = listSavedKeys(tmp).find((k) => k.label === 'MagPie').id;
+    assert.equal(listSavedKeys(tmp).find((k) => k.id === magpieId).autoRoute, false, '普通端点不能被标成自动路由');
+    updateKeyEntry(tmp, magpieId, { model: 'magpie-flash', reasoningEffort: 'medium' });
+    assert.equal(readLlm(tmp).model, 'auto/cheap', '改别的 key 不许切换当前 key');
+    assert.throws(() => updateKeyEntry(tmp, magpieId, { model: 'magpie-chat' }), /免费或低价策略/, '昂贵模型不能写进可用配置');
+    const magpie = listSavedKeys(tmp).find((k) => k.id === magpieId);
+    assert.equal(magpie.model, 'magpie-flash');
+    assert.equal(magpie.reasoningEffort, 'medium');
+    assert.equal(savedKeyConfig(tmp, magpieId).apiKey, 'sk-magpie000000000', '服务端测这条 Key 时要拿到它的完整配置');
+    // 换一条新 key 不许继承上一条的思考深度
+    writeLlm(tmp, { baseURL: 'http://127.0.0.1:9999/v1', apiKey: 'sk-other00000000', model: 'x', provider: 'custom', models: ['x'], modelInfo: {} });
+    assert.equal(readLlm(tmp).reasoningEffort, null, '新 key 不应继承上一条 key 的思考深度');
+    assert.throws(() => setModel(tmp, ''), /模型名/, '空模型名要拒绝');
     clearLlm(tmp);
     assert.equal(readLlm(tmp).configured, false, '--clear 之后要回到「没接」');
+    // 本机回环端点免 key：baseURL 在就算接上；外网端点没有 key 不算
+    writeLlm(tmp, { baseURL: 'http://127.0.0.1:3425/v1', apiKey: '', model: 'opencode-zen/big-pickle', provider: 'magpie', models: ['opencode-zen/big-pickle'] });
+    assert.equal(readLlm(tmp).configured, true, '本机回环端点免 key 也算接上');
+    saveKeyEntry(tmp, { apiKey: '', baseURL: 'http://127.0.0.1:3425/v1', provider: 'magpie', label: 'Magpie（本机网关）', model: 'opencode-zen/big-pickle', models: ['opencode-zen/big-pickle'] });
+    const localEntry = listSavedKeys(tmp).find((k) => k.provider === 'magpie');
+    assert.ok(localEntry && localEntry.keyless, '免 key 的条目要标出来');
+    assert.equal(localEntry.keyMasked, '本机免 key');
+    assert.equal(localEntry.inUse, true, '免 key 的本机端点也要认出使用中');
+    assert.throws(() => saveKeyEntry(tmp, { apiKey: '', baseURL: 'https://api.openai.com/v1' }), /必须给 key/, '外网端点不能免 key');
+    writeLlm(tmp, { baseURL: 'https://api.openai.com/v1', apiKey: '', model: 'x' });
+    assert.equal(readLlm(tmp).configured, false, '外网端点没有 key 不算接上');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   // key 不进库：配置落在 tool/out 下，那里必须被 gitignore
   const gi = fs.readFileSync(new URL('../../.gitignore', import.meta.url), 'utf8');
@@ -5914,6 +9789,9 @@ test('LLM 后端：只给一个 key 就能接——脱敏、挑模型、认路�
   assert.match(cliSrc, /convledger llm \[--key/, 'usage 要登记 llm');
   assert.match(cliSrc, /--bridge/, '要能直接读本机 OW Bridge 的 key');
   assert.match(cliSrc, /--base-url/, '要能接任意 OpenAI 兼容网关');
+  assert.match(cliSrc, /--magpie/, '要能一键接本机 Magpie 网关');
+  assert.match(cliSrc, /BOOL_FLAGS = new Set\(\[[^\]]*'magpie'/, '--magpie 是无值旗标，别吞掉后面的 --store');
+  assert.match(cliSrc, /isLoopbackURL/, '本机回环端点要能免 key 接上');
   assert.match(cliSrc, /detectBridge\(\)/, 'OW Bridge 要自动发现，不能让人手抄端点');
   // 网络错误要翻成人话，别把 "fetch failed" 甩给用户
   const refused = new TypeError('fetch failed');
@@ -5926,37 +9804,496 @@ test('LLM 后端：只给一个 key 就能接——脱敏、挑模型、认路�
   assert.match(describeNetError(dns, 5000), /域名解析不了/);
 });
 
+test('Key 状态面板：真实调用留痕、模型可用性、后台补账运行态', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-live-'));
+  try {
+    recordLlmCall(tmp, { ok: true, ms: 31493, model: 'auto', purpose: '测试', reply: '通了' });
+    let st = readLlmStatus(tmp);
+    assert.equal(st.last.ok, true);
+    assert.equal(st.last.ms, 31493);
+    assert.equal(st.models.auto.ok, true, '模型要留下真实调用结果');
+    assert.equal(st.calls.total, 1);
+    recordLlmCall(tmp, { ok: false, ms: 812, model: 'auto', purpose: '块综述', error: '401 key sk-abcdefghijklmnop 失效' });
+    st = readLlmStatus(tmp);
+    assert.equal(st.last.ok, false);
+    assert.equal(st.models.auto.ok, false);
+    assert.deepEqual(st.calls, { total: 2, ok: 1, fail: 1 });
+    assert.doesNotMatch(JSON.stringify(st), /abcdefghijklmnop/, '留痕里不许出现 key 明文');
+    assert.match(JSON.stringify(st), /sk-…/, '错误里的 key 要脱敏');
+    // 后台补账：新鲜的锁＝正在跑，超过 10 分钟的旧锁不算
+    fs.writeFileSync(path.join(tmp, 'closeout-12345678.lock'), '{}');
+    assert.equal(closeoutLocks(tmp)[0].session, '12345678');
+    const old = new Date(Date.now() - 11 * 60 * 1000);
+    fs.utimesSync(path.join(tmp, 'closeout-12345678.lock'), old, old);
+    assert.equal(closeoutLocks(tmp).length, 0, '过期锁不能一直显示「正在跑」');
+    fs.writeFileSync(path.join(tmp, 'closeout-result-abcdef12.json'),
+      JSON.stringify({ at: '2026-11-15T01:00:00.000Z', written: 8, done: true, failures: [] }));
+    assert.equal(lastCloseout(tmp).written, 8, '页面要能看到上次补账写了几项');
+    const live = liveStatus(tmp);
+    assert.equal(live.last.ok, false);
+    assert.equal(live.lastCloseout.written, 8);
+    // 前后端接线：hub 的 llm.json 带 live；页面有状态块；模型圆点认真实结果
+    const map = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+    assert.match(map, /live: liveStatus\(root\)/, '设置页数据要带真实调用状态');
+    assert.match(map, /llmOutage: readLlmOutage\(root\)/, '看板状态要带断供快照');
+    assert.match(map, /url === '\/outage.json'/, '托盘要有一条极小的断供查询');
+    assert.match(map, /body\?\.magpie/, 'hub 要认「接本机 Magpie」请求');
+    const llm = fs.readFileSync(new URL('../src/llm.mjs', import.meta.url), 'utf8');
+    assert.match(llm, /recordLlmCall/, '每次真实调用都要留痕');
+    const co = fs.readFileSync(new URL('../src/closeout-auto.mjs', import.meta.url), 'utf8');
+    assert.match(co, /status: STATUS/, '后台补账调用也要留痕');
+    const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+    assert.match(html, /id="llmlive"/, '设置页要有连接状态块');
+    assert.match(html, /id="llmmagpie"/, '设置页要能一键接本机 Magpie');
+    assert.match(html, /id="llmbar"/, 'App 内要有一条断供横幅');
+    const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+    assert.match(js, /saveLlm\(false, true\)/, 'Magpie 按钮要真的发 magpie 接入请求');
+    assert.match(js, /function renderLive/, '状态块要按 /llm.json 的 live 渲染');
+    assert.match(js, /function renderLlmOutage/, '断供横幅要接 /status.json 的 llmOutage');
+    assert.match(js, /llmOutageDismissed/, '断供横幅要能按这一次断供关闭');
+    const tray = fs.readFileSync(new URL('../tray.ps1', import.meta.url), 'utf8');
+    assert.match(tray, /function Check-LlmOutage/, '托盘要轮询断供并自绘弹窗');
+    assert.match(tray, /\/outage\.json/, '托盘只读极小的断供接口');
+    assert.match(tray, /x-hub-key/, '托盘要带 hub 钥匙，不能向门禁开公网口子');
+    assert.match(tray, /class TrayToastForm/, '断供要用与 App 一致的深红卡片，不用 PowerShell 系统气泡');
+    assert.doesNotMatch(tray, /ShowBalloonTip/, '系统气球会顶着 Windows PowerShell 的名字，已弃用');
+    assert.match(tray, /ShowWithoutActivation/, '断供弹窗不能抢走正在输入的焦点');
+    assert.match(js, /function keyLiveChip/, '每条 Key 要显示当前模型真实可用性');
+    assert.match(js, /mok/, '模型小圆点认真实结果');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('后台模型策略：免费低价分组、昂贵零请求拒绝、探活显式豁免', async () => {
+  const catalog = ['vendor/pro-2', 'vendor/ultra', 'vendor/max', 'vendor/k3', 'vendor/opus', 'vendor/large',
+    'vendor/reasoning', 'vendor/plus', 'vendor/flan-t5', 'vendor/free', 'group/anything', 'auto', 'auto/cheap',
+    'vendor/mystery', 'vendor/pricey'];
+  const cfg = {
+    configured: true, provider: 'custom', model: 'vendor/pro-2', models: catalog,
+    disabledModels: ['vendor/free'],
+    modelInfo: {
+      'group/anything': { provider: 'our-free-model' },
+      'vendor/mystery': { inputPrice: 0.4, outputPrice: 0.5 },
+      'vendor/pricey': { inputPrice: 0.1, outputPrice: 2 },
+    },
+  };
+  for (const id of ['vendor/flan-t5', 'group/anything', 'auto/cheap', 'vendor/mystery']) {
+    assert.equal(classifyModel(id, cfg).eligible, true, `${id} 应放行`);
+  }
+  for (const id of ['vendor/pro-2', 'vendor/ultra', 'vendor/max', 'vendor/k3', 'vendor/opus', 'vendor/large',
+    'vendor/reasoning', 'vendor/plus', 'auto', 'vendor/pricey']) {
+    const row = classifyModel(id, cfg);
+    assert.equal(row.eligible, false, `${id} 应自动排除`);
+    assert.equal(row.autoExcluded, true, `${id} 应进入自动排除组`);
+  }
+  assert.equal(classifyModel('vendor/free', cfg).reason, '用户已弃用');
+  assert.equal(classifyModel('vendor/free', cfg).autoExcluded, false, '用户弃用不能冒充自动排除');
+  const allowedCfg = { ...cfg, allowedModels: ['vendor/pro-2', 'vendor/pricey', 'vendor/mystery'] };
+  for (const id of allowedCfg.allowedModels) {
+    assert.equal(classifyModel(id, allowedCfg).eligible, true, `${id} 显式恢复后应放行`);
+    assert.equal(classifyModel(id, allowedCfg).reason, '用户已允许');
+  }
+  assert.equal(classifyModel('vendor/pro-2', { ...allowedCfg, disabledModels: ['vendor/pro-2'] }).eligible, false,
+    '手动弃用必须优先于显式允许');
+  assert.equal(pickCheapModel(['vendor/pro-2'], allowedCfg), 'vendor/pro-2', '只有已恢复昂贵模型时后台可用它');
+  assert.ok(modelPolicy({ ...allowedCfg, model: 'vendor/flan-t5' }).groups.available.includes('vendor/pro-2'), '恢复的昂贵模型进入可用组');
+  const policy = modelPolicy(cfg);
+  assert.equal(policy.currentEligible, false);
+  assert.equal(policy.canRun, true);
+  assert.deepEqual(policy.groups.current, []);
+  assert.ok(policy.groups.available.includes('vendor/flan-t5'));
+  assert.ok(policy.groups.available.includes('group/anything'));
+  assert.ok(policy.groups.available.includes('auto/cheap'));
+  assert.ok(policy.groups.excluded.some((r) => r.model === 'vendor/pro-2' && r.reason === '旗舰模型自动排除'));
+  assert.ok(policy.groups.excluded.some((r) => r.model === 'vendor/free' && r.manual));
+  assert.equal(modelPolicy({ ...cfg, models: ['vendor/pro-2'] }).canRun, false, '只有昂贵模型时后台必须停');
+  assert.equal(modelPolicy({ ...cfg, models: [], model: 'vendor/flan-t5' }).canRun, true, '当前低价模型即使不在目录快照里也仍可用');
+
+  let chatCalls = 0;
+  const chatModels = [];
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/models') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ data: [{ id: 'vendor/pro-2' }] }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') chatCalls++;
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      if (req.url === '/v1/chat/completions') chatModels.push(JSON.parse(body).model);
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { content: '通了' } }] }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const baseURL = `http://127.0.0.1:${srv.address().port}/v1`;
+  try {
+    const expensive = { baseURL, apiKey: '', provider: 'custom', model: 'vendor/pro-2', models: ['vendor/pro-2'] };
+    await assert.rejects(() => chat(expensive, { user: '补账' }), /后台模型策略已排除/, '后台调用必须先过策略闸门');
+    assert.equal(chatCalls, 0, '被排除的昂贵模型一个请求都不能发');
+    const probe = await testLlm(expensive);
+    assert.equal(probe.reply, '通了', '用户显式点测试时仍可探活昂贵模型');
+    assert.equal(probe.eligible, false, '测试要如实标出该模型不在后台免费/低价范围');
+    assert.equal(chatCalls, 1, '只有显式探活可以发昂贵模型请求');
+    const restored = { ...expensive, allowedModels: ['vendor/pro-2'] };
+    assert.equal((await chat(restored, { user: '补账' })).text, '通了', '显式恢复的昂贵模型可用于后台');
+    assert.equal(chatCalls, 2, '恢复后真实发出一次请求');
+    assert.equal(chatModels[1], 'vendor/pro-2', '请求模型必须与恢复项一致');
+    await assert.rejects(() => chat({ ...restored, disabledModels: ['vendor/pro-2'] }, { user: '补账' }),
+      /用户已弃用/, '允许表不能越过弃用表');
+    assert.equal(chatCalls, 2, '弃用优先时零新增请求');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cheap-policy-'));
+    try {
+      saveKeyEntry(tmp, { ...expensive, label: 'Policy', models: ['vendor/pro-2', 'vendor/flan-t5', 'group/free'],
+        modelInfo: { 'group/free': { provider: 'our-free-model' } } });
+      const saved = listSavedKeys(tmp).find((k) => k.label === 'Policy');
+      assert.deepEqual(saved.policy.groups.current, [], '旧昂贵选择不能出现在当前使用组');
+      assert.ok(saved.policy.groups.available.includes('vendor/flan-t5'), '逐 Key 视图要列出免费可用模型');
+      assert.ok(saved.policy.groups.excluded.some((r) => r.model === 'vendor/pro-2'), '逐 Key 视图要列出自动排除模型');
+      writeLlm(tmp, expensive);
+      const beforeAuto = chatCalls;
+      await assert.rejects(() => runAuto(tmp, { sessionId: 'nope', activityRoot: tmp }), /没有可用免费或低价模型/, '目录刷新后也不能降级到昂贵模型');
+      assert.equal(chatCalls, beforeAuto, '后台循环无低价模型时零 LLM 调用');
+      writeLlm(tmp, { ...expensive, disabledModels: ['vendor/flan-t5'], allowedModels: ['vendor/pro-2'] });
+      assert.equal(setModel(tmp, 'vendor/pro-2').model, 'vendor/pro-2', '显式恢复后可直接设为当前模型');
+      const blocked = setModelPolicy(tmp, { disabledModels: ['vendor/pro-2'], allowedModels: ['vendor/pro-2'] });
+      assert.equal(classifyModel('vendor/pro-2', blocked.config).eligible, false, '写接口也必须是弃用优先');
+      setModelPolicy(tmp, { disabledModels: [], allowedModels: ['vendor/pro-2'] });
+      await refreshModelCatalog(tmp, { endpoints: [{ id: 'current', label: '当前端点', baseURL }] });
+      const refreshed = readLlm(tmp);
+      assert.deepEqual(refreshed.allowedModels, ['vendor/pro-2'], '刷新目录不能清掉显式允许表');
+      assert.deepEqual(refreshed.disabledModels, [], '刷新目录不能清掉弃用表');
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
+
+test('模型故障切换：同接口备用模型、跨接口、撤回记录与全失败可见', async () => {
+  const calls = [];
+  let mode = 'cross';
+  const srv = http.createServer((req, res) => {
+    if (req.url !== '/a/v1/chat/completions' && req.url !== '/b/v1/chat/completions') {
+      res.writeHead(404).end(); return;
+    }
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      const model = JSON.parse(body).model;
+      calls.push({ ep: req.url[1], model });
+      res.setHeader('content-type', 'application/json');
+      if (mode === 'all' || (mode === 'cross' && model !== 'b/free') || (mode === 'same' && model === 'a/free')) {
+        const withdrawn = mode !== 'all' && model === 'a/flash';
+        res.writeHead(withdrawn ? 404 : 429).end(JSON.stringify({ error: { message: withdrawn ? 'model not found' : 'Free usage limit reached' } }));
+      } else res.end(JSON.stringify({ choices: [{ message: { content: '通了' } }] }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-failover-'));
+  try {
+    const cfg = { baseURL: `${base}/a/v1`, apiKey: '', provider: 'custom', label: '接口A', model: 'a/free',
+      models: ['a/free', 'a/flash', 'a/pro'], disabledModels: [], allowedModels: [],
+      savedKeys: [{ baseURL: `${base}/b/v1`, apiKey: '', provider: 'custom', label: '接口B', model: 'b/free', models: ['b/free'] }] };
+    const r = await chat(cfg, { user: '补账', status: { root: tmp, purpose: '块综述' } });
+    assert.equal(r.model, 'b/free', 'A 接口两个模型失败后应切到 B 接口');
+    assert.equal(r.endpoint, '接口B');
+    assert.deepEqual(calls.map((x) => x.model), ['a/free', 'a/flash', 'b/free']);
+    assert.equal(r.attempts[1].withdrawn, true, '404 要标为模型撤回');
+    assert.equal(readLlmStatus(tmp).last.attempts.length, 3, '成功也要保留本次失败尝试');
+    assert.equal(readLlmStatus(tmp).models['a/flash'].withdrawn, true, '页面要能读到撤回状态');
+    assert.ok(!calls.some((x) => x.model === 'a/pro'), '故障切换也不能启用昂贵模型');
+
+    const onlyB = connectionCandidates({ ...cfg, model: 'a/pro', models: ['a/pro'] });
+    assert.deepEqual(onlyB.map((x) => x.cfg.model), ['b/free'], '当前接口没有低价模型时也要保留另一接口的候选');
+
+    calls.length = 0;
+    mode = 'same';
+    const same = await chat(cfg, { user: '补账' });
+    assert.equal(same.model, 'a/flash', '同接口备用模型成功时不必跨接口');
+    assert.deepEqual(calls.map((x) => x.model), ['a/free', 'a/flash']);
+
+    calls.length = 0;
+    mode = 'all';
+    await assert.rejects(() => chat(cfg, { user: '补账', status: { root: tmp, purpose: '用户画像' } }), (e) => {
+      assert.match(e.message, /所有已接接口均不可用/);
+      assert.match(e.message, /接口A/);
+      assert.match(e.message, /接口B/);
+      assert.equal(e.attempts.length, 3);
+      return true;
+    });
+    assert.equal(readLlmStatus(tmp).last.ok, false, '全部失败要留在前台状态里');
+    assert.equal(readLlmStatus(tmp).last.purpose, '用户画像');
+    assert.doesNotMatch(JSON.stringify(readLlmStatus(tmp)), /sk-[A-Za-z0-9_-]{6,}/, '状态不能泄露密钥');
+
+    const outage = readLlmOutage(tmp);
+    assert.ok(outage && outage.since, '全失败要登记断供，供横幅与托盘读取');
+    assert.equal(outage.models, 3, '断供要写清试过几个模型');
+    assert.deepEqual([...outage.endpoints].sort(), ['接口A', '接口B'], '断供要列出试过哪些接口');
+    assert.match(outage.text, /已试 3 个模型 \/ 2 个接口/);
+    assert.deepEqual(outage.pool, { endpoints: 2, models: 3 }, '断供要带上本次配置共几个接口与模型，单接口探活不能冒充全部');
+    assert.match(outage.text, /当前配置 3 个模型 \/ 2 个接口/);
+    calls.length = 0;
+    mode = 'same';
+    const recovered = await chat(cfg, { user: '补账', status: { root: tmp, purpose: '块综述' } });
+    assert.equal(recovered.model, 'a/flash', '恢复后照常换到可用模型');
+    assert.equal(readLlmOutage(tmp), null, '任意一次真实调用成功就自动清掉断供');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    await new Promise((r) => srv.close(r));
+  }
+});
+
+test('断供判定：昂贵模型测试通过不算恢复，连接失败跳过同端点其余模型', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-outage-'));
+  try {
+    recordLlmCall(tmp, { ok: false, ms: 30, model: 'a/free', endpoint: '接口A', purpose: '块综述',
+      error: '所有已接接口均不可用', attempts: [
+        { endpoint: '接口A', model: 'a/free', ok: false, status: 429, error: 'Free usage limit reached' },
+        { endpoint: '接口B', model: 'b/free', ok: false, status: 0, error: '连不上' },
+      ] });
+    let o = readLlmOutage(tmp);
+    assert.ok(o && o.since, '全失败要登记断供');
+    assert.equal(o.models, 2);
+    assert.equal(o.attempts.length, 2, '断供要保留失败尝试供设置页看明细');
+    recordLlmCall(tmp, { ok: true, ms: 5, model: 'vendor/pro-2', endpoint: '接口A', purpose: '测试', reply: '通了', eligible: false });
+    assert.ok(readLlmOutage(tmp), '昂贵模型测试通过不能洗白断供，后台仍会停');
+    recordLlmCall(tmp, { ok: false, ms: 5, model: 'vendor/pro-2', endpoint: '接口A', purpose: '块综述', error: '后台模型策略已排除' });
+    assert.ok(readLlmOutage(tmp), '策略拒绝不是断供，也不能清掉既有断供');
+    recordLlmCall(tmp, { ok: false, ms: 5, model: 'b/free', endpoint: '接口B', purpose: '测试', narrow: true,
+      error: '连不上', attempts: [{ endpoint: '接口B', model: 'b/free', ok: false, status: 0, error: '连不上' }] });
+    assert.ok(readLlmOutage(tmp), '单条 Key 探活失败不能替全局宣布断供');
+    recordLlmCall(tmp, { ok: true, ms: 5, model: 'a/free', endpoint: '接口A', purpose: '测试', reply: '通了', eligible: true,
+      attempts: [{ endpoint: '接口A', model: 'a/free', ok: true, status: 200, ms: 5 }] });
+    assert.equal(readLlmOutage(tmp), null, '合格模型测试通过即为恢复');
+    recordLlmCall(tmp, { ok: false, ms: 5, model: 'b/free', endpoint: '接口B', purpose: '测试', narrow: true,
+      error: '连不上', attempts: [{ endpoint: '接口B', model: 'b/free', ok: false, status: 0, error: '连不上' }] });
+    assert.equal(readLlmOutage(tmp), null, '没有全局断供时，单条 Key 探活失败也不能凭空立一条');
+    recordLlmCall(tmp, { ok: false, ms: 5, model: 'x/free', endpoint: '接口C', purpose: '块综述', error: '策略' });
+    assert.equal(readLlmOutage(tmp), null, '没有尝试记录（未真正发请求）不能算断供');
+
+    let aCalls = 0, bCalls = 0;
+    const srv = http.createServer((req, res) => {
+      if (req.url === '/a/v1/chat/completions') { aCalls++; req.socket.destroy(); return; }
+      if (req.url === '/b/v1/chat/completions') {
+        bCalls++;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ choices: [{ message: { content: '通了' } }] }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const cfg = { baseURL: `${base}/a/v1`, apiKey: '', provider: 'custom', label: '接口A', model: 'a/free',
+        models: ['a/free', 'a/flash'],
+        savedKeys: [{ baseURL: `${base}/b/v1`, apiKey: '', provider: 'custom', label: '接口B', model: 'b/free', models: ['b/free'] }] };
+      const r = await chat(cfg, { user: '补账' });
+      assert.equal(r.model, 'b/free', '接口连不上要直接切下一个接口');
+      assert.equal(aCalls, 1, '端点级失败后不再逐个模型耗超时');
+      assert.equal(bCalls, 1);
+      await new Promise((res) => srv.close(res));
+      await assert.rejects(() => chat(cfg, { user: '补账', status: { root: tmp, purpose: '块综述' } }), (e) => {
+        assert.match(e.message, /其余 1 个模型未试/, '接口连不上要写明跳过几个模型，不能只报已试的');
+        const o = readLlmOutage(tmp);
+        assert.deepEqual(o.pool, { endpoints: 2, models: 3 }, '断供要把本次配置的池子大小一起记下');
+        assert.equal(o.models, 2, '只记真正发过请求的模型');
+        return true;
+      });
+    } finally { try { await new Promise((res) => srv.close(res)); } catch { } }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('后台补账全接口失败：结果文件保留每个接口与模型，不假装已补', async () => {
+  const srv = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url.endsWith('/models')) {
+      res.end(JSON.stringify({ data: [{ id: req.url.startsWith('/a/') ? 'a/free' : 'b/free' }] }));
+      return;
+    }
+    res.writeHead(429).end(JSON.stringify({ error: { message: 'Free usage limit reached' } }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const f = synthStore({ asks: 8, sid: 'failover00000001' });
+  writeStore(f.base, f.built);
+  try {
+    writeLlm(f.base, { baseURL: `${base}/a/v1`, apiKey: '', provider: 'custom', label: '接口A', model: 'a/free', models: ['a/free'] });
+    saveKeyEntry(f.base, { baseURL: `${base}/b/v1`, apiKey: '', provider: 'custom', label: '接口B', model: 'b/free', models: ['b/free'] });
+    const r = await runAuto(f.base, { sessionId: f.sid, max: 1, activityRoot: f.base });
+    assert.equal(r.done, false);
+    assert.ok(r.failures.length > 0, '全接口失败必须留下失败原因');
+    const result = JSON.parse(fs.readFileSync(path.join(f.base, 'closeout-result-failover.json'), 'utf8'));
+    assert.equal(result.done, false);
+    assert.match(JSON.stringify(result), /所有已接接口均不可用/);
+    assert.match(JSON.stringify(result), /接口A/);
+    assert.match(JSON.stringify(result), /接口B/);
+    assert.match(JSON.stringify(result), /a\/free/);
+    assert.match(JSON.stringify(result), /b\/free/);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
+
+test('后台闸门自纠：携带原载荷、阻止原地重复，sync 已提交退出码 3 不算失败', () => {
+  assert.equal(isSyncCommitted({ code: 0, stdout: '' }), true);
+  assert.equal(isSyncCommitted({ code: 3, stdout: '✓ 已提交 · 版本 r2 · 新任务 1' }), true);
+  assert.equal(isSyncCommitted({ code: 3, stdout: '✓ 同批重放（未重复写入） · 版本 r2' }), true);
+  assert.equal(isSyncCommitted({ code: 3, stdout: '✗ 记忆发布：失败' }), false);
+  // 回执已打印即已落盘：之后的发布/导出再崩，也不能换个载荷重提（会撞「同批不能改写」）。
+  assert.equal(isSyncCommitted({ code: 2, stdout: '✓ 已提交 · 版本 r2' }), true);
+  assert.equal(isSyncCommitted({ code: 1, stdout: '✓ 已提交 · 版本 r2\n✗ 收尾后写导出失败' }), true);
+  assert.equal(isSyncCommitted({ code: 2, stdout: '✗ 批次 f521f921 已用别的载荷提交过——同批不能改写' }), false);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'convledger-batch-committed-'));
+  const root = path.join(base, 'store');
+  fs.mkdirSync(root, { recursive: true });
+  const key = 'p-batch-test';
+  const st = createState(key);
+  st.batches = [{ batchId: 'f521f921d80053df806a9227', requestSha: 'x', at: '2026-12-01T01:02:49.334Z', receipt: {} }];
+  writeState(root, key, st);
+  assert.equal(batchCommitted(root, key, 'f521f921d80053df806a9227'), true, '回执表里有批次就要认');
+  assert.equal(batchCommitted(root, key, '000000000000000000000000'), false);
+  assert.equal(batchCommitted(root, 'p-no-state', 'f521f921d80053df806a9227'), false, '没有状态表不能报已提交');
+  fs.rmSync(base, { recursive: true, force: true });
+  const auto = fs.readFileSync(new URL('../src/closeout-auto.mjs', import.meta.url), 'utf8');
+  assert.match(auto, /GATE_REPAIR_SYSTEM/, '闸门修正要带强化规则');
+  assert.match(auto, /上一轮载荷：\$\{JSON\.stringify\(p\)/, '模型必须看到上一轮完整载荷');
+  assert.match(auto, /seen\.has\(fingerprint\)/, '相同载荷不能再次提交给写入口');
+  assert.match(auto, /attempt < 4/, '首次加三次纠正后必须封顶');
+  assert.match(auto, /success: isSyncCommitted/, 'sync 必须识别已提交但后续失败的回执');
+  assert.match(auto, /conflictOk && \/已用别的载荷提交过\//, '同批冲突要先核实回执再收口');
+  assert.match(auto, /if \(batchCommitted\(root, key, doc\.batchId\)\)/, '已有回执的批次不叫模型、不重复改写');
+  // outbox 单次限量、新的优先、stuck 留给显式重试：历史欠项不能把一次 --put 拖过超时。
+  const box = [
+    { operationId: 'old', status: 'pending', at: '2026-12-01T01:00:00Z' },
+    { operationId: 'new', status: 'pending', at: '2026-12-01T02:00:00Z' },
+    { operationId: 'done', status: 'done', at: '2026-12-01T03:00:00Z' },
+    { operationId: 'stuck', status: 'stuck', at: '2026-12-01T04:00:00Z' },
+  ];
+  assert.deepEqual(pickOutbox(box).map((x) => x.operationId), ['new', 'old'], '新的先做，done/stuck 默认不排队');
+  assert.deepEqual(pickOutbox(box, { max: 1 }).map((x) => x.operationId), ['new']);
+  assert.deepEqual(pickOutbox(box, { max: Infinity, includeStuck: true }).map((x) => x.operationId), ['stuck', 'new', 'old'], '显式重试才收 stuck');
+  const cliSrc = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
+  assert.match(cliSrc, /const OUTBOX_MAX = 3/, '单次提交最多发布 3 项');
+  assert.match(cliSrc, /it\.attempt >= OUTBOX_PARK_AFTER/, '连续失败要停放，不能每轮重跑');
+  assert.match(cliSrc, /max: Infinity, includeStuck: true/, '显式 sync --retry 要连 stuck 一起试');
+  assert.match(cliSrc, /pickOutbox\(state\.outbox/, '发布队列必须走统一选取');
+  assert.match(auto, /applyPhases\(prevTable/, '阶段覆盖水位必须按重建后仍新鲜的阶段计算');
+  assert.match(auto, /const append = prevTable\.phases\.length > 0 && contiguous/, '失效尾段要接append重写，不能按旧表最大值跳过');
+  assert.match(auto, /规则至少引用一条 move=rule 的 claim/, '记忆规则必须带同类别claim证据');
+  assert.match(auto, /不合格就删除该条，不改 class 硬凑/, '记忆纠错不合格证据应删条目而非换类别');
+  assert.doesNotMatch(auto, /闸门两次没过/, '旧的两次失败口径已被有上限自纠替代');
+});
+
+test('OmniRoute 探活：绕开语义缓存、解析错误体，成功只认上游 content', async () => {
+  let mode = 'ok';
+  let seen = null;
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      seen = { url: req.url, headers: req.headers, body: JSON.parse(body) };
+      res.setHeader('content-type', 'application/json');
+      if (mode === 'fail') {
+        res.statusCode = 503;
+        res.end(JSON.stringify({ error: { message: 'bridge down', code: 'devin_bridge_not_configured' } }));
+        return;
+      }
+      res.end(JSON.stringify({ choices: [{ message: { content: '通了' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const cfg = { baseURL: `http://127.0.0.1:${srv.address().port}/v1`, apiKey: 'sk-test', model: 'auto', provider: 'omni-route', reasoningEffort: 'high' };
+  try {
+    const r = await testLlm(cfg);
+    assert.equal(r.reply, '通了');
+    assert.equal(seen.url, '/v1/chat/completions');
+    assert.equal(seen.headers['x-omniroute-no-cache'], 'true', '探活必须绕开 OmniRoute 语义缓存');
+    assert.equal(seen.body.model, 'auto');
+    assert.equal(seen.body.reasoning_effort, 'high', '思考深度要随请求发出去');
+    mode = 'fail';
+    await assert.rejects(() => testLlm(cfg), /上游服务不可用.*bridge down · devin_bridge_not_configured/, '错误体要取 message · code，别甩整坨 JSON');
+    assert.equal(seen.headers['x-omniroute-no-cache'], 'true');
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
+
+test('Magpie 本机网关：免 key 读目录、免 key 调用、provider 前缀模型名原样保留', async () => {
+  let seen = null;
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      seen = { url: req.url, headers: req.headers, body: body ? JSON.parse(body) : null };
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/v1/models') {
+        res.end(JSON.stringify({ data: [
+          { id: 'opencode-zen/big-pickle', owned_by: 'opencode-zen', context_length: 160000 },
+          { id: 'deepseek/deepseek-v4-pro', owned_by: 'deepseek' },
+        ] }));
+        return;
+      }
+      res.end(JSON.stringify({ choices: [{ message: { content: '通了' } }] }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const baseURL = `http://127.0.0.1:${srv.address().port}/v1`;
+  try {
+    const probe = await probeEndpoints('', { endpoints: [{ id: 'magpie', label: 'Magpie（本机网关）', baseURL }] });
+    assert.ok(probe.hit, '免 key 也能读模型目录');
+    assert.deepEqual(probe.hit.models, ['opencode-zen/big-pickle', 'deepseek/deepseek-v4-pro'], '带 provider 前缀的模型名原样保留');
+    assert.equal(seen.headers.authorization, undefined, '免 key 端点不许带空的 Authorization');
+    const r = await testLlm({ baseURL, apiKey: '', model: 'opencode-zen/big-pickle', provider: 'magpie' });
+    assert.equal(r.reply, '通了');
+    assert.equal(seen.headers.authorization, undefined, '调用也不带 Authorization');
+    assert.equal(seen.url, '/v1/chat/completions');
+    assert.equal(seen.body.model, 'opencode-zen/big-pickle');
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
+
 test('钥匙串：贴过的 key 记本机、认得出归属、一键换回、明文不再外露', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-ring-'));
   try {
     // 存两条：一条 OmniRoute（本机转接）、一条 DeepSeek；列表记住归属
-    saveKeyEntry(tmp, { apiKey: 'test-omni000111222333444', baseURL: 'http://127.0.0.1:20128/v1', provider: 'omni-route', label: 'OmniRoute（本机转接）', model: 'dva/glm-5-3-flash-max', models: ['dva/glm-5-3-flash-max', 'auto/fast'] });
-    saveKeyEntry(tmp, { apiKey: 'test-deep999888777666555', baseURL: 'https://api.deepseek.com/v1', provider: 'deepseek', label: 'DeepSeek', model: 'deepseek-chat', models: ['deepseek-chat'] });
+    saveKeyEntry(tmp, { apiKey: 'sk-omni000111222333444', baseURL: 'http://127.0.0.1:20128/v1', provider: 'omni-route', label: 'OmniRoute（本机转接）', model: 'dva/glm-5-3-flash-max', models: ['dva/glm-5-3-flash-max', 'auto/cheap'] });
+    saveKeyEntry(tmp, { apiKey: 'sk-deep999888777666555', baseURL: 'https://api.deepseek.com/v1', provider: 'deepseek', label: 'DeepSeek', model: 'deepseek-chat', models: ['deepseek-chat'] });
     const ring = listSavedKeys(tmp);
     assert.equal(ring.length, 2, '两条都记下了');
     assert.ok(ring.every((k) => k.id && k.keyMasked && k.baseURL && k.label), '每条要带 id / 脱敏 key / 端点 / 归属');
-    assert.ok(!JSON.stringify(ring).includes('test-omni000111222333444'), '列表绝不外露明文 key');
-    assert.ok(!JSON.stringify(ring).includes('test-deep999888777666555'), '列表绝不外露明文 key');
+    assert.ok(!JSON.stringify(ring).includes('sk-omni000111222333444'), '列表绝不外露明文 key');
+    assert.ok(!JSON.stringify(ring).includes('sk-deep999888777666555'), '列表绝不外露明文 key');
     assert.ok(!('apiKey' in ring[0]), '回给页面的条目里连 apiKey 字段都不能有');
     // 重复贴同一条去重，只更新归属信息
-    saveKeyEntry(tmp, { apiKey: 'test-omni000111222333444', baseURL: 'http://127.0.0.1:20128/v1', provider: 'omni-route', label: 'OmniRoute（本机转接）', model: 'auto/fast', models: ['auto/fast'] });
+    saveKeyEntry(tmp, { apiKey: 'sk-omni000111222333444', baseURL: 'http://127.0.0.1:20128/v1', provider: 'omni-route', label: 'OmniRoute（本机转接）', model: 'auto/cheap', models: ['auto/cheap'] });
     assert.equal(listSavedKeys(tmp).length, 2, '同一条 key 重贴去重');
-    assert.equal(listSavedKeys(tmp).find((k) => k.provider === 'omni-route').model, 'auto/fast', '重贴会更新模型选择');
+    assert.equal(listSavedKeys(tmp).find((k) => k.provider === 'omni-route').model, 'auto/cheap', '重贴会更新模型选择');
     // 切换：切到 OmniRoute 那条，当前配置跟着走，lastUsedAt 记下
     const omniId = listSavedKeys(tmp).find((k) => k.provider === 'omni-route').id;
     const cur = useSavedKey(tmp, omniId);
     assert.equal(cur.baseURL, 'http://127.0.0.1:20128/v1');
     assert.equal(cur.provider, 'omni-route');
-    assert.equal(cur.model, 'auto/fast');
-    assert.deepEqual(cur.models, ['auto/fast'], '切换要带上记下的模型列表，不用重探');
+    assert.equal(cur.model, 'auto/cheap');
+    assert.deepEqual(cur.models, ['auto/cheap'], '切换要带上记下的模型列表，不用重探');
     assert.equal(listSavedKeys(tmp).find((k) => k.id === omniId).inUse, true, '列表要标出使用中');
     // writeLlm 不丢钥匙串
-    writeLlm(tmp, { baseURL: 'https://api.openai.com/v1', apiKey: 'test-open123123123123123', model: 'gpt-4o-mini', provider: 'openai', models: ['gpt-4o-mini'] });
+    writeLlm(tmp, { baseURL: 'https://api.openai.com/v1', apiKey: 'sk-open123123123123123', model: 'gpt-4o-mini', provider: 'openai', models: ['gpt-4o-mini'] });
     assert.equal(listSavedKeys(tmp).length, 2, '换端重接不丢贴过的 key');
     // 老配置自动收进串
     ensureActiveSaved(tmp);
     assert.equal(listSavedKeys(tmp).length, 3, '已接但没入串的 key 会被 ensureActiveSaved 收进来');
     assert.equal(listSavedKeys(tmp).find((k) => k.provider === 'openai').inUse, true, '新收的这条就是使用中');
+    // CLI 无值旗标：--keys/--on/--off 漏登记会吞掉后面的参数或不生效（2026-11-14 实测 --keys 落到状态页）
+    const cliPath = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+    const keysTxt = execFileSync(process.execPath, [cliPath, 'llm', '--keys', '--store', tmp], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    assert.match(keysTxt, /钥匙串 3 条/, '--keys 要进明细分支，不能被当成有值旗标吞掉 --store');
+    assert.match(keysTxt, /自动路由/, '自动路由的 Key 要在 --keys 里标出来');
+    assert.match(keysTxt, /个模型/, '每条 Key 要报自己的模型数');
+    const offTxt = execFileSync(process.execPath, [cliPath, 'llm', '--off', '--store', tmp], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    assert.match(offTxt, /补账总闸：关/, '--off 要真的生效，不能被当成有值旗标吞掉下一个参数');
     // 正在使用的不许删
     const openId = listSavedKeys(tmp).find((k) => k.provider === 'openai').id;
     assert.throws(() => removeSavedKey(tmp, openId), /正在使用/, '使用中的条目删除要被拒');
@@ -5976,7 +10313,7 @@ test('钥匙串：贴过的 key 记本机、认得出归属、一键换回、明
   assert.match(map, /url === '\/llm\/keys'/, '页面要能切换/删除已存 key');
   assert.match(map, /savedKeys: listSavedKeys\(root\)/, '配置视图要带钥匙串（listSavedKeys 自带脱敏）');
   assert.match(map, /ensureActiveSaved\(root\)/, '视图读取时把没入串的活跃 key 收进来');
-  assert.match(map, /saveKeyEntry\(root, \{ apiKey: picked\.apiKey/, '页面接上的 key 要顺手入串');
+  assert.match(map, /saveKeyEntry\(root, \{[\s\S]{0,120}apiKey: picked\.apiKey/, '页面接上的 key 要顺手入串');
   const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
   assert.match(html, /id="llmkeys"/, '设置页要有钥匙串列表');
   const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
@@ -5984,7 +10321,44 @@ test('钥匙串：贴过的 key 记本机、认得出归属、一键换回、明
   assert.match(js, /\/llm\/keys/, '切换/删除要打到 /llm/keys');
   const cli = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
   assert.match(cli, /flags\.keys \|\| flags\.use \|\| flags\.forget/, 'CLI 要有 --keys/--use/--forget');
-  assert.match(cli, /saveKeyEntry\(root, \{ apiKey: cfg\.apiKey/, 'CLI 接上的 key 也要入串');
+  assert.match(cli, /saveKeyEntry\(root, \{[\s\S]{0,140}apiKey: cfg\.apiKey/, 'CLI 接上的 key 也要入串');
+  assert.match(cli, /else if \(wantModel \|\| wantEffort !== null\)/, '已接上时只给 --model/--reasoning 要能直接改');
+  assert.match(cli, /setModel\(root, wantModel \?\? cur\.model/, '换模型/深度要走 setModel，不能重写 key');
+});
+
+test('切换钥匙串：保留用户弃用与允许表，合格原模型不被自动路由覆盖', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-ring-policy-'));
+  try {
+    saveKeyEntry(tmp, { apiKey: 'sk-ring-a-000000000000', baseURL: 'https://a.example/v1', provider: 'custom', model: 'vendor/free', models: ['vendor/free', 'vendor/flash'] });
+    saveKeyEntry(tmp, { apiKey: 'sk-ring-b-000000000000', baseURL: 'https://b.example/v1', provider: 'custom', model: 'vendor/flan', models: ['vendor/flan', 'vendor/free'] });
+    const a = listSavedKeys(tmp).find((k) => k.baseURL.includes('a.example'));
+    const b = listSavedKeys(tmp).find((k) => k.baseURL.includes('b.example'));
+    writeLlm(tmp, { baseURL: a.baseURL, apiKey: 'sk-ring-a-000000000000', provider: 'custom', model: 'vendor/free', models: a.models,
+      disabledModels: ['vendor/free'], allowedModels: ['vendor/k3'] });
+    const switchedA = useSavedKey(tmp, a.id);
+    assert.equal(switchedA.model, 'vendor/flash', '原模型被用户弃用时才重选');
+    assert.deepEqual(switchedA.disabledModels, ['vendor/free'], '换 Key 不能清掉用户弃用表');
+    assert.deepEqual(switchedA.allowedModels, ['vendor/k3'], '换 Key 不能清掉用户允许表');
+    assert.ok(listSavedKeys(tmp).every((k) => k.policy.allowedModels.includes('vendor/k3')), '逐 Key policy 也要读全局允许表');
+    const switchedB = useSavedKey(tmp, b.id);
+    assert.equal(switchedB.model, 'vendor/flan', '已存模型仍合格时保留，不被免费优先级覆盖');
+    assert.deepEqual(switchedB.disabledModels, ['vendor/free'], '跨连接切换也保留弃用表');
+    assert.deepEqual(switchedB.allowedModels, ['vendor/k3'], '跨连接切换也保留允许表');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('换 Key 保留后台总闸与用户弃用、允许表', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-policy-keep-'));
+  try {
+    writeLlm(tmp, { baseURL: 'https://a.example/v1', apiKey: 'sk-a-000000000000', model: 'vendor/free',
+      provider: 'custom', models: ['vendor/free'], disabledModels: ['vendor/free'], allowedModels: ['vendor/pro-2'], enabled: false });
+    writeLlm(tmp, { baseURL: 'https://b.example/v1', apiKey: 'sk-b-000000000000', model: 'vendor/flash',
+      provider: 'custom', models: ['vendor/flash'] });
+    const cur = readLlm(tmp);
+    assert.equal(cur.enabled, false, '换连接不能把用户关闭的后台总闸重新打开');
+    assert.deepEqual(cur.disabledModels, ['vendor/free'], '换连接不能清空用户弃用表');
+    assert.deepEqual(cur.allowedModels, ['vendor/pro-2'], '换连接不能清空用户允许表');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
 test('设置页能直接填 key：三个后端端点 + 界面入口 + key 只回脱敏值', () => {
@@ -5993,6 +10367,8 @@ test('设置页能直接填 key：三个后端端点 + 界面入口 + key 只回
   assert.match(map, /url === '\/llm\/test'/, '页面要能试连通');
   assert.match(map, /keyMasked: c\.apiKey \? maskKey\(c\.apiKey\)/, '回给页面的 key 必须脱敏');
   assert.doesNotMatch(map, /json\(200, *\{+ *apiKey/, '绝不把原始 key 发给页面');
+  assert.match(map, /!key && !base && \(model \|\| effortGiven\)/, '页面只填模型名/思考深度也要能改，不逼用户重贴 key');
+  assert.match(map, /modelCount: Array\.isArray\(c\.models\) \? c\.models\.length : 0/, '模型总数要如实回给页面');
   // 写配置必须过同源闸，别让别的页面能把 key 换掉
   const saveBlock = map.slice(map.indexOf("url === '/llm'"), map.indexOf("url === '/llm/test'"));
   assert.match(saveBlock, /ORIGIN_OK\(req\.headers\.origin, port0\)/, '保存配置要校验同源');
@@ -6004,7 +10380,16 @@ test('设置页能直接填 key：三个后端端点 + 界面入口 + key 只回
   const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
   assert.match(js, /function loadLlm\(/, '设置页要加载当前配置');
   assert.match(js, /settings: '模型配置'/, 'VIEW_TITLE 要登记 settings（页面叫「模型配置」），否则路由回退到看板');
-  assert.match(js, /if \(v === 'settings'\) \{ loadLlm\(\); \}/, '切到模型配置页要拉一次配置');
+  assert.match(js, /v === 'settings'[\s\S]{0,40}loadLlm\(\)/, '切到模型配置页要拉一次配置');
+  assert.match(js, /var modelOnly = !useBridge && !useMagpie && !key && !base && !!model;/, '页面只有模型名时要走「只换模型」');
+  assert.match(js, /function renderLlmKeys\(/, '每条 Key 要渲染成独立卡片');
+  assert.match(js, /kmodels/, '每条 Key 底下要挂自己的模型清单');
+  assert.match(js, /思考深度/, '支持思考档位的模型要能选思考深度');
+  assert.match(js, /自动路由 · auto\/cheap/, '自动路由的 Key 要明确后台只用低价通道');
+  assert.match(js, /action === 'test'/, '每条 Key 要能单独测连通');
+  assert.match(map, /action === 'update'/, '页面改模型/思考深度要能落盘');
+  assert.match(map, /action === 'test'/, '页面测单条 Key 要走 /llm/keys');
+  assert.match(map, /savedKeyConfig\(root, id\)/, '测单条 Key 要用它自己的配置，不能借用当前 Key');
   assert.doesNotMatch(js, /innerHTML/, 'app.js 不许用 innerHTML（防 XSS）');
   // 模型配置页结构：已存的 Key 是独立板块（仿切换器），接入表单是另一块，不混在一个表单里
   assert.match(html, /已存的 Key/, '钥匙串要独立成板块，页面上能直接看到存了哪些 key');
@@ -6030,9 +10415,12 @@ test('资产署名：制作人与 GitHub 账号在各入口一致', () => {
   const read = (p) => fs.readFileSync(new URL(p, root), 'utf8');
   const app = read('tool/web/app.html');
   assert.match(app, /<meta name="author" content="再来一杯海星酒 \(zhl110\)">/, '网页要有 author meta');
-  assert.match(app, /制作人 再来一杯海星酒/, '应用窗标题要带制作人');
-  assert.match(read('tool/web/app.js'), /DOC_TITLE = 'convledger · 制作人 再来一杯海星酒'/,
-    '窗口标题不跟视图名漂移');
+  assert.doesNotMatch(app, /<title>[^<]*制作人/, '应用窗标题不再放制作人');
+  const appJs = read('tool/web/app.js');
+  assert.match(app, /document\.title = 'Convledger'/,
+    '窗口标题在启动壳就绪后固定为品牌名，不跟视图名漂移');
+  assert.doesNotMatch(appJs, /document\.title\s*=/,
+    '视图切换不能提前或改写桌面窗口标题');
   assert.match(read('tool/src/cli.mjs'), /制作人：再来一杯海星酒 · GitHub zhl110/, 'CLI 帮助要带署名');
   const readme = read('README.md');
   assert.match(readme, /再来一杯海星酒/);
@@ -6040,7 +10428,7 @@ test('资产署名：制作人与 GitHub 账号在各入口一致', () => {
   const pkg = JSON.parse(read('tool/package.json'));
   assert.equal(pkg.author?.name, '再来一杯海星酒');
   assert.equal(pkg.author?.url, 'https://github.com/zhl110');
-  assert.match(read('LICENSE.md'), /再来一杯海星酒\s*[（(]\s*zhl110/, '许可文件的版权人要写清网名与账号');
+  assert.match(read('LICENSE.md'), /再来一杯海星酒\s*[（(]zhl110/, '许可文件的版权人要写清网名与账号');
   for (const p of ['tool/web/hub.html', 'tool/web/atlas.html', 'tool/web/architecture.html']) {
     assert.match(read(p), /<meta name="author"/, `${p} 缺 author meta`);
   }
@@ -6051,20 +10439,85 @@ test('桌面壳：工作台空状态会重拉，托盘隐藏启动不闪黑框',
   assert.match(js, /function mountWork/, '工作台挂载要抽成一个可重复调用的函数');
   assert.match(js, /30000/, '项目表要有缓存时限，不能永远停在首次的空列表');
   assert.match(js, /currentView === 'work'\) mountWork\(false\)/, '轮询时工作台要重拉项目表');
+  assert.match(js, /function scheduleProjectsRetry/, '冷缓存空壳要轮询到真列表，不能把空白当结论');
+  assert.match(js, /projectsLoaded = !projectsRefreshing/, '重算中的空壳不算加载完');
+  assert.match(js, /正在读取项目任务表/, '空壳与真空要分开显示');
   const setup = fs.readFileSync(new URL('../src/setup.mjs', import.meta.url), 'utf8');
   assert.match(setup, /tray-launch\.vbs/, '托盘要走隐藏启动器');
   assert.match(setup, /wscript\.exe/, 'wscript 没有控制台，不会闪黑框');
   const vbs = fs.readFileSync(new URL('../tray-launch.vbs', import.meta.url), 'utf8');
   assert.match(vbs, /sh\.Run cmd, 0, False/, 'Run 的窗口样式 0＝隐藏');
   assert.doesNotMatch(vbs, /[^\x00-\x7F]/, 'VBS 只能 ASCII：中文注释会让 wscript 弹错误框');
+  const openAppVbs = fs.readFileSync(new URL('../open-app.vbs', import.meta.url), 'utf8');
+  assert.match(openAppVbs, /Function ReadUtf8/, '失败原因要从日志按 UTF-8 读回来');
+  assert.doesNotMatch(openAppVbs, /[^\x00-\x7F]/, 'open-app.vbs 也只能 ASCII：UTF-8 中文注释会被 ANSI 解码吞掉下一行（第 22 行“缺少语句”）');
+  assert.equal(cscriptCompiles(openAppVbs), true, 'wscript 真能编译 open-app.vbs（不留启动副作用）');
 });
 
 test('后台接管：没接模型时明确拒绝，不假装补过', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'takeover-'));
   try {
-    await assert.rejects(() => runAuto(tmp, { sessionId: 'nope' }), /还没接模型/,
+    await assert.rejects(() => runAuto(tmp, { sessionId: 'nope', activityRoot: tmp }), /还没接模型/,
       '没接 key 就不该起循环，更不许静默当作补完');
+    const failed = JSON.parse(fs.readFileSync(path.join(tmp, 'closeout-result-nope.json'), 'utf8'));
+    assert.equal(failed.done, false, '启动失败也必须写结果文件');
+    assert.match(failed.error, /还没接模型/);
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('自动补账：首次 Stop 真派发，静默标记不预写，10 分钟内不重复', async () => {
+  const s = synthStore({ asks: 6, sid: 'autospawn0000001' });
+  const base = s.base;
+  const SID = s.sid;
+  const src = `${base}/projects/fixture/${SID}.jsonl`;
+  const store = `${base}/store`;
+  fs.mkdirSync(path.dirname(src), { recursive: true });
+  fs.copyFileSync(s.file, src);
+  const built = build(src, { storeRoot: store });
+  writeStore(store, built);
+  const logFile = `${base}/hook-probe.jsonl`;
+  const markFile = `${store}/${SID}/closeout-prompt.json`;
+  const resultFile = `${store}/closeout-result-${SID.slice(0, 8)}.json`;
+  const env = {
+    ...process.env,
+    QODER_CONFIG_DIR: base,
+    QODER_CN_CONFIG_DIR: `${base}/no-qoder-cn`,
+    WORKBUDDY_CONFIG_DIR: `${base}/no-workbuddy`,
+    CONVLEDGER_HOOK_STORE: store,
+    CONVLEDGER_HOOK_LOG: logFile,
+    CONVLEDGER_LLM_BASE_URL: 'http://127.0.0.1:1/v1',
+    CONVLEDGER_LLM_MODEL: 'test-flash',
+  };
+  const hook = () => spawnSync(process.execPath, ['hooks/ledger-brief.mjs'], {
+    cwd: tools, encoding: 'utf8', maxBuffer: BIG_BUF, env,
+    input: JSON.stringify({ hook_event_name: 'Stop', session_id: SID, transcript_path: src, cwd: s.ledger.cwd, stop_hook_active: false }),
+  });
+  try {
+    const first = hook();
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(String(first.stdout || '').trim(), '', '接了模型后 Stop 不应再给当前 Agent 派活');
+    assert.ok(fs.existsSync(markFile), '真实派发后必须写静默标记');
+    const mark = JSON.parse(fs.readFileSync(markFile, 'utf8'));
+    assert.equal(mark.auto, true);
+    assert.equal(mark.byte, undefined, 'LLM 分支不许在派发前预写 byte/human 标记');
+    assert.equal(mark.human, undefined, 'LLM 分支不许在派发前预写 byte/human 标记');
+    const logs = fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map((x) => JSON.parse(x));
+    assert.equal(logs.filter((x) => x.action === 'closeout-spawn' && x.session === SID).length, 1, '第一次 Stop 必须真实启动一份后台循环');
+
+    const second = hook();
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(String(second.stdout || '').trim(), '', '10 分钟内第二次 Stop 应安静');
+    const logs2 = fs.readFileSync(logFile, 'utf8').split(/\r?\n/).filter(Boolean).map((x) => JSON.parse(x));
+    assert.equal(logs2.filter((x) => x.action === 'closeout-spawn' && x.session === SID).length, 1, '静默期内不得重复启动');
+
+    for (let i = 0; i < 500 && (!fs.existsSync(resultFile) || fs.existsSync(`${store}/closeout-${SID.slice(0, 8)}.lock`)); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(fs.existsSync(resultFile), '后台子进程失败也必须写结果文件');
+    const result = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+    assert.equal(result.done, false);
+    assert.ok(result.failures?.length, '不可达端点必须留下失败原因');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
 
 test('补账优先级：接了模型走后台循环，没接才轮到 Agent，总闸关则全停', () => {
@@ -6075,7 +10528,8 @@ test('补账优先级：接了模型走后台循环，没接才轮到 Agent，�
   assert.match(hook, /lc\.configured\) return \{ skip: 'llm-backend' \}/,
     '总闸开且接了 key＝后台模型补，当前 Agent 退出');
   assert.match(hook, /closeout/, '压缩边界要能起后台补账循环');
-  assert.match(hook, /tryLock\(STORE, sid\)/, '起循环前要拿锁防重入');
+  assert.doesNotMatch(hook, /tryLock\(/, 'hook 不许预拿锁：锁的所有权只属于 closeout 子进程');
+  assert.match(hook, /closeoutLocks\(STORE\)/, 'hook 只读检查已有后台循环');
   assert.match(hook, /detached: true/, '后台循环要脱离 hook 进程跑，不占任何前台');
   assert.match(hook, /items\.length && !autoOff/, '总闸关时压缩边界连综述欠项都不列');
   // 循环本体：每轮看总闸；分批复用既有策略；落盘走既有闸门；子进程显式传 store
@@ -6091,7 +10545,7 @@ test('补账优先级：接了模型走后台循环，没接才轮到 Agent，�
   assert.match(hook, /lc\.configured && lc\.enabled !== false\)[\s\S]{0,200}skip: 'llm-backend'/,
     '收尾也认已接 key：不再向当前 Agent 派后台会话');
   assert.match(hook, /function maybeAutoSpawn/, 'Stop 末尾统一看欠项起后台循环');
-  assert.match(hook, /function spawnAuto/, '起循环要拿锁并 detached');
+  assert.match(hook, /function spawnAuto/, '起循环要 detached 派发');
   assert.match(hook, /llmConfigured/, '画像也按是否接 key 分流');
   assert.match(hook, /后台模型静默收尾/, '压缩档也要走后台模型');
   // 循环本体五段：每段落盘都走既有 --put
@@ -6113,3 +10567,926 @@ test('补账优先级：接了模型走后台循环，没接才轮到 Agent，�
 });
 
 console.log(`selftest on ${FILE}\n  runner=${ledger.runner} segments=${segments.length} turns=${facts.turns.total} calls=${facts.toolCalls.total} boundaries=${facts.boundaries.length} routeTokens=${built.indexTokens + built.cardTokens}`);
+
+// ---- 发现（discover.mjs）：候选表与「已适配」四件事必须对得上 ----
+test('发现：候选表 / 已适配表一致，扫描只认命中的判据', async () => {
+  const { ADAPTED, CANDIDATES, detectCandidates, discover, expand } = await import('../src/discover.mjs');
+  const read = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
+
+  // 1) id 不重复，候选不与已适配撞名
+  const ids = [...ADAPTED, ...CANDIDATES.map((c) => c.id)];
+  assert.equal(new Set(ids).size, ids.length, 'id 有重复');
+  assert.ok(CANDIDATES.every((c) => !ADAPTED.includes(c.id)), '候选表里混进了已适配的家');
+
+  // 2) 「已适配」不是自封的：hooks / skill / ADAPTERS / caps / hostRows 五处都得真有它
+  const hooksSrc = read('../hooks/install.mjs');
+  const skillSrc = read('../skill/install.mjs');
+  const projSrc = read('../src/project.mjs');
+  const capsSrc = read('../src/host-caps.mjs');
+  const setupSrc = read('../src/setup.mjs');
+  for (const id of ADAPTED) {
+    assert.ok(hooksSrc.includes(`'${id}'`) || hooksSrc.includes(`${id}:`), `${id} 没在 hooks/install.mjs 里`);
+    assert.ok(skillSrc.includes(`client: '${id}'`), `${id} 没在 skillTargets 里`);
+    assert.ok(new RegExp(`id: '${id}'`).test(projSrc), `${id} 没在 ADAPTERS 里`);
+    assert.ok(capsSrc.includes(`${id}:`) || capsSrc.includes(`'${id}':`), `${id} 没在 host-caps 默认表里`);
+    assert.ok(setupSrc.includes(`id: '${id}'`), `${id} 没在 setup.mjs 的 HOSTS 里`);
+  }
+
+  // 3) 操作白名单不能再各写一份（map.mjs 必须引用 ADAPTED）
+  assert.match(read('../src/map.mjs'), /OK_CLIENTS = .*\bADAPTED\b/, 'map.mjs 的 client 白名单要引用 ADAPTED（可再并入 MCP_AUTO）');
+
+  // 4) 扫描：命中才回、判据原样带上；没装的不进列表
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'disc-'));
+  fs.mkdirSync(path.join(home, '.trae-cn'), { recursive: true });
+  // 强证据：目录里要有本体（配置/会话/业务子目录），空壳或只有 skills/ 不算安装
+  fs.writeFileSync(path.join(home, '.trae-cn', 'settings.json'), JSON.stringify({ native: true }));
+  const traeExe = path.join(home, 'trae-bin');
+  fs.writeFileSync(traeExe, 'fixture');
+  const findTrae = (n) => (n === 'trae' ? traeExe : null);
+  const none = detectCandidates({ home, env: {}, platform: 'linux', find: findTrae, shortcuts: [] });
+  assert.deepEqual(none.map((r) => r.id), ['trae-cn'], '只该扫到 trae-cn');
+  assert.equal(none[0].adapted, false, '未适配的家必须标 adapted:false');
+  assert.ok(none[0].hits[0].path.endsWith('.trae-cn'), '判据要带命中路径');
+  assert.ok(typeof none[0].mtime === 'string' && !Number.isNaN(Date.parse(none[0].mtime)), '候选行要带配置目录的最后写入时间');
+  const empty = detectCandidates({ home: path.join(home, 'nope'), env: {}, platform: 'linux', find: () => null, shortcuts: [] });
+  assert.deepEqual(empty, [], '没装就不该出现在发现列表里');
+  assert.equal(expand('~/x', '/home/u'), '/home/u/x', '~ 要展开成 home');
+  fs.rmSync(home, { recursive: true, force: true });
+
+  // 5) discover 的两段：已适配带接入状态，候选只报
+  const d = discover({ hosts: [{ id: 'qoder', label: 'Qoder', conf: '/h/.qoder', source: '/h/.qoder/projects', hostFound: true, sourceFound: true, sourceEvidence: true, sessions: 3, built: 2, online: true, onlineBy: 'process' }], home: '/none', env: {}, platform: 'linux', find: () => null });
+  assert.equal(d.adapted.length, 1);
+  assert.equal(d.adapted[0].adapted, true);
+  assert.equal(d.adapted[0].sessions, 3);
+  assert.ok(d.adapted[0].hits.some((h) => h.kind === '会话源'));
+  assert.deepEqual(d.candidates, []);
+});
+
+// ---- 发现 v2（agents.registry.mjs + discover.mjs）：登记表派生、受控泛扫、负判据 ----
+import * as REG from '../src/agents.registry.mjs';
+import * as DISC from '../src/discover.mjs';
+
+test('发现：登记表是单一数据源，接入通道写清档位', () => {
+  assert.deepEqual(DISC.ADAPTED, REG.ADAPTED);
+  assert.equal(DISC.CANDIDATES.length, REG.CANDIDATES.length);
+  assert.equal(REG.REGISTRY.length, DISC.ADAPTED.length + DISC.CANDIDATES.length);
+  const ids = REG.REGISTRY.map((r) => r.id);
+  assert.equal(new Set(ids).size, ids.length, '登记表 id 必须唯一');
+  for (const r of REG.REGISTRY) {
+    assert.ok(['hooks', 'skill', 'read', 'none'].includes(r.access.kind), r.id + ' 接入通道非法');
+    if (r.adapted) assert.equal(r.access.ready, true, r.id + ' 标了已适配，接入通道必须已就绪');
+    else assert.notEqual(r.access.kind, 'hooks', r.id + ' 没适配却写了 hooks 通道');
+  }
+  assert.ok(DISC.ADAPTED.every((id) => REG.REGISTRY.find((r) => r.id === id).access.kind === 'hooks'));
+});
+
+test('发现：受控泛扫只认强证据——缓存目录 / 别人树里的组件 / 名字像会话都不算', () => {
+  const h = fixture('discover-scan');
+  const mk = (p, files = []) => {
+    fs.mkdirSync(p, { recursive: true });
+    for (const f of files) {
+      fs.mkdirSync(path.dirname(path.join(p, f)), { recursive: true });
+      fs.writeFileSync(path.join(p, f), '{}');
+    }
+  };
+  mk(path.join(h, 'realagent', 'sessions'), ['a.jsonl']);          // 真疑似：会话目录里有账本
+  mk(path.join(h, 'noise-cache'), ['config.json', 'noise.exe']);   // 名字命中负判据（cache）
+  mk(path.join(h, '.qoder-versions', '1.0', 'resources', 'extensions', 'comp', 'cli'), ['config.json', 'comp.exe', 'sessions/x.jsonl']); // 别人树里的组件
+  mk(path.join(h, 'MediaTool', 'projects'), ['a.mp4']);            // 目录名像会话，里面是媒体文件
+  const rows = DISC.scanHosts({ home: h, env: {}, platform: 'linux', knownPaths: [path.join(h, '.qoder-versions')] });
+  assert.deepEqual(rows.map((r) => r.label), ['realagent'], '只该列出有会话账本的那家');
+  assert.equal(rows[0].confidence, 'suspected');
+  assert.equal(rows[0].access.kind, 'read');
+  assert.ok(rows[0].evidence.sess > 0);
+});
+
+test('发现：换台电脑只显示那台上真装了的家', () => {
+  const h = fixture('discover-otherbox');
+  fs.mkdirSync(path.join(h, '.cursor'), { recursive: true });
+  fs.writeFileSync(path.join(h, '.cursor', 'settings.json'), JSON.stringify({ native: true })); // 本体证据
+  fs.mkdirSync(path.join(h, '.gemini'), { recursive: true });
+  fs.writeFileSync(path.join(h, '.gemini', 'config.yaml'), 'selectedModel: gemini\n');   // 本体证据
+  // 新口径：表里写了 exe 判据的家必须有本体（目录/会话会卸载后残留），补上 PATH 可执行。
+  const find = (n) => (n === 'cursor' || n === 'gemini' ? '/usr/bin/' + n : null);
+  const d = DISC.discover({ hosts: [], home: h, env: {}, platform: 'linux', find, scan: 'now', shortcuts: [] });
+  assert.deepEqual(d.candidates.map((r) => r.id), ['cursor', 'gemini']);
+  assert.deepEqual(d.suspected, [], '登记表里的家不该再进疑似区');
+  const empty = fixture('discover-emptybox');
+  const d2 = DISC.discover({ hosts: [], home: empty, env: {}, platform: 'linux', find: () => null, scan: 'now', shortcuts: [] });
+  assert.deepEqual(d2.candidates, [], '那台上没装就不显示');
+  assert.deepEqual(d2.suspected, []);
+});
+
+test('发现：只有 skills/ 的目录不算安装——skill 落点不等于客户端本体（2026-11-26 真机）', () => {
+  const h = fixture('discover-skillonly');
+  // 库库AI / Trae 都踩过：别的工具往 ~/.kukuai、~/.trae-cn 写了 skills/，就把空壳报成已装
+  for (const d of ['.kukuai', '.trae-cn']) {
+    fs.mkdirSync(path.join(h, d, 'skills', 'bdpan'), { recursive: true });
+    fs.writeFileSync(path.join(h, d, 'skills', 'bdpan', 'SKILL.md'), '# skill');
+  }
+  const d1 = DISC.detectCandidates({ home: h, env: {}, platform: 'linux', find: () => null, shortcuts: [] });
+  assert.ok(!d1.some((r) => ['kukuai', 'trae-cn'].includes(r.id)), '纯 skills 目录不该报成已安装');
+  // 补上本体证据（配置文件 / 业务子目录 + 真实可执行）就该出现了
+  fs.writeFileSync(path.join(h, '.kukuai', 'config.json'), JSON.stringify({ native: true }));
+  fs.mkdirSync(path.join(h, '.trae-cn', 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(h, '.trae-cn', 'projects', 'session.jsonl'), '{}');
+  const fakeExe = path.join(h, 'fake-bin');
+  fs.writeFileSync(fakeExe, 'fixture');
+  const find2 = (n) => (n === 'trae' ? fakeExe : null);
+  const d2 = DISC.detectCandidates({ home: h, env: {}, platform: 'linux', find: find2, shortcuts: [{ name: '库库AI', target: fakeExe }] });
+  assert.deepEqual(d2.map((r) => r.id).sort(), ['kukuai', 'trae-cn'], '有本体证据就该报出来');
+});
+
+test('发现：开始菜单快捷方式是安装证据——补上本机装了但 PATH/固定根都找不到的桌面 Agent', () => {
+  const h = fixture('discover-shortcuts');
+  const menu = ['CodeArts', 'DeepSeek Harness', 'ZCode', '豆包', 'AgentHub', '店包', 'CodeArts Helper'];
+  const d = DISC.detectCandidates({ home: h, env: {}, platform: 'win32', find: () => null, shortcuts: menu });
+  assert.deepEqual(d.map((r) => r.id).sort(),
+    ['codearts', 'deepseek-harness', 'doubao', 'zcode'].sort(),
+    '快捷方式命中的四家桌面 Agent 都要出现；相似名不算；AgentHub 不是桌面 Agent，不该出现');
+  assert.ok(!d.some((r) => r.id === 'agenthub'), 'AgentHub 是能力注册表入口，不是桌面 Agent');
+  for (const r of d) assert.ok(r.hits.some((x) => x.kind === '快捷方式'), r.id + ' 要带快捷方式证据');
+  // 非 win32 不读菜单；win32 无注入时用真实目录（可能为空），不该抛错
+  assert.deepEqual(DISC.startMenuShortcuts({ platform: 'linux' }), []);
+  assert.ok(Array.isArray(DISC.startMenuShortcuts({ platform: 'win32', env: { APPDATA: h }, entries: (dir) => [] })));
+});
+
+test('发现：卸载注册表是可选证据——命中补候选、装自定义盘能扫到、读不到就回退', async () => {
+  const { readUninstallEntries, parseUninstallOutput } = await import('../src/registry.mjs');
+  // 1) 纯解析：reg query /s 的形状，含 32/64 位两个 hive 的同名条目
+  const out = [
+    'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CodeArts',
+    '    DisplayName    REG_SZ    CodeArts',
+    '    Publisher    REG_SZ    Huawei',
+    '    InstallLocation    REG_SZ    D:\\program files\\CodeArts',
+    '',
+    'HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZCode',
+    '    DisplayName    REG_SZ    ZCode',
+    '    InstallLocation    REG_SZ    D:\\custom\\ZCode',
+    '',
+  ].join('\n');
+  const parsed = parseUninstallOutput(out);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].name, 'CodeArts');
+  assert.equal(parsed[0].installLocation.replace(/\\+$/, ''), 'D:\\program files\\CodeArts');
+
+  // 2) 注入 run：两个 hive 各回一份，同名去重
+  const fakeRun = (cmd, args) => ({
+    status: 0,
+    stdout: String(args[1]).includes('WOW6432Node') ? '' : out,
+    stderr: '',
+  });
+  const rows = readUninstallEntries({ platform: 'win32', run: fakeRun, hives: ['HKLM\\a', 'HKLM\\b'] });
+  assert.equal(rows.length, 2, '同名条目要去重');
+  assert.ok(rows.every((r) => r.source));
+
+  // 3) 注册表命中补候选证据（目录/快捷方式/exe 全没有，但安装路径真实存在）
+  const home = fixture('discover-registry');
+  const codeArtsInstall = fixture('discover-registry-install');
+  fs.writeFileSync(path.join(codeArtsInstall, 'CodeArts.exe'), 'fixture');
+  parsed[0].installLocation = codeArtsInstall;
+  const d = DISC.detectCandidates({ home, env: {}, platform: 'linux', find: () => null, shortcuts: [], registry: parsed });
+  const ca = d.find((r) => r.id === 'codearts');
+  assert.ok(ca, '注册表里的 CodeArts 要能被发现');
+  assert.ok(ca.hits.some((h) => h.kind === '注册表' && /CodeArts/.test(h.path)));
+  const stale = DISC.detectCandidates({ home, env: {}, platform: 'linux', find: () => null, shortcuts: [], registry: [{ ...parsed[0], installLocation: path.join(home, 'gone') }] });
+  assert.ok(!stale.some((r) => r.id === 'codearts'), '只剩卸载记录、安装路径已不存在时不许报安装');
+
+  // 4) 装自定义盘：InstallLocation 作为泛扫根，扫得到里面的会话账本
+  const custom = fixture('discover-registry-custom');
+  fs.mkdirSync(path.join(custom, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(custom, 'sessions', 'a.jsonl'), '{}');
+  const scanned = DISC.scanHosts({ home, env: {}, platform: 'linux', extraRoots: [custom], knownPaths: [], now: Date.now() + 1000 });
+  const hit = scanned.find((r) => r.hits.some((h) => String(h.path).replace(/\\/g, '/').includes('discover-registry-custom')));
+  assert.ok(hit, '自定义盘目录要被扫到');
+
+  // 5) 失败回退：reg.exe 被拦/status!=0/异常，一律回空且不抛
+  assert.deepEqual(readUninstallEntries({ platform: 'win32', run: () => ({ status: null, error: new Error('EPERM') }) }), []);
+  assert.deepEqual(readUninstallEntries({ platform: 'win32', run: () => { throw new Error('boom'); } }), []);
+  assert.deepEqual(readUninstallEntries({ platform: 'linux', run: () => { throw new Error('should not be called'); } }), []);
+  // discover 层：注册表读不到时候选照常按其它证据工作
+  const d2 = DISC.discover({ hosts: [], home, env: {}, platform: 'linux', find: () => null, shortcuts: [], scan: 'off', readRegistry: () => { throw new Error('blocked'); } });
+  assert.deepEqual(d2.candidates, [], '注册表读不到不该产生候选，也不该抛错');
+});
+
+test('发现：接入痕迹、空目录与注释配置不证明安装，原生内容仍能补回', () => {
+  const h = fixture('discover-integration-only');
+  const mk = (p) => fs.mkdirSync(p, { recursive: true });
+  const cn = path.join(h, '.qoder-cn');
+  mk(path.join(cn, 'skills', 'convledger'));
+  fs.writeFileSync(path.join(cn, 'settings.json'), JSON.stringify({
+    hooks: { Stop: [{ hooks: [{ command: 'node ledger-brief.mjs' }] }] },
+    mcpServers: { convledger: { command: 'node', args: ['mcp.mjs'] } },
+  }));
+  fs.writeFileSync(path.join(cn, 'settings.json.bak-convledger'), '{}');
+  const cb = path.join(h, '.codebuddy');
+  for (const d of ['logs', 'diagnostics', 'skills']) mk(path.join(cb, d));
+  fs.writeFileSync(path.join(cb, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'bash hook.sh' }] }] } }));
+  const cp = path.join(h, '.copilot');
+  mk(path.join(cp, 'logs'));
+  fs.writeFileSync(path.join(cp, 'config.json'), '// managed by another tool\n');
+  mk(path.join(h, '.kimi-work', 'bin'));
+  mk(path.join(h, '.kimi-webbridge', 'bin'));
+  fs.writeFileSync(path.join(h, '.kimi-work', 'bin', 'kimi-slides'), 'fixture');
+  fs.writeFileSync(path.join(h, '.kimi-webbridge', 'identity.json'), JSON.stringify({ device_id: 'fixture' }));
+  fs.writeFileSync(path.join(h, '.kimi-webbridge', 'daemon.pid'), '123');
+  const opts = { home: h, env: {}, platform: 'linux', find: () => null, shortcuts: [], registry: [] };
+  assert.deepEqual(DISC.detectAdapted(opts), [], '只有 ConvLedger 接入痕迹的 Qoder CN 不算安装');
+  assert.deepEqual(DISC.detectCandidates(opts), [], '第三方 hooks、纯日志、注释配置与空 bin 都不算候选');
+  assert.equal(DISC.bodyEvidence(cn), false);
+  assert.equal(DISC.bodyEvidence(cb), false);
+
+  fs.writeFileSync(path.join(cn, 'state.json'), JSON.stringify({ native: true }));
+  fs.mkdirSync(path.join(cb, 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(cb, 'projects', 'a.jsonl'), '{}');
+  fs.writeFileSync(path.join(cp, 'config.json'), JSON.stringify({ native: true }));
+  mk(path.join(h, '.kimi', 'bin'));
+  fs.writeFileSync(path.join(h, '.kimi', 'bin', 'kimi'), 'fixture');
+  // 新口径：有 exe/快捷方式判据的家还要有本体，避免卸载后配置/会话残留继续显示。
+  const fakeExe = path.join(h, 'fake-bin');
+  fs.writeFileSync(fakeExe, 'fixture');
+  const opts2 = { ...opts, find: (n) => (['codebuddy', 'copilot', 'kimi'].includes(n) ? fakeExe : null), shortcuts: [{ name: 'Qoder CN', target: fakeExe }] };
+  assert.deepEqual(DISC.detectAdapted(opts2).map((r) => r.id), ['qoder-cn'], '补上原生状态文件与本体后应能发现 Qoder CN');
+  assert.deepEqual(DISC.detectCandidates(opts2).map((r) => r.id).sort(), ['codebuddy', 'copilot', 'kimi'], '原生配置、会话与真实可执行文件应能补回漏报');
+});
+
+test('发现：假 HOME 只列真实存在的家，自定义配置根不回落默认目录', () => {
+  const h = fixture('discover-fake-home');
+  fs.mkdirSync(path.join(h, '.qoder', 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(h, '.qoder', 'projects', 'a.jsonl'), '{}');
+  fs.mkdirSync(path.join(h, '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(h, '.claude', 'settings.json'), JSON.stringify({ native: true }));
+  const opts = { home: h, env: {}, platform: 'linux', find: (n) => (['qoder', 'claude'].includes(n) ? '/usr/bin/' + n : null), shortcuts: [], registry: [] };
+  assert.deepEqual(DISC.detectAdapted(opts).map((r) => r.id), ['qoder', 'claude-code']);
+  const empty = fixture('discover-fake-home-empty');
+  assert.deepEqual(DISC.detectAdapted({ ...opts, home: empty, find: () => null }), [], '空 HOME 不该靠默认登记项列出宿主');
+
+  const custom = fixture('discover-custom-cn');
+  fs.mkdirSync(path.join(custom, 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(custom, 'projects', 'a.jsonl'), '{}');
+  const cnExe = path.join(h, 'cn-bin');
+  fs.writeFileSync(cnExe, 'fixture');
+  const rows = DISC.detectAdapted({ ...opts, home: empty, env: { QODER_CN_CONFIG_DIR: custom }, find: () => null, shortcuts: [{ name: 'Qoder CN', target: cnExe }] });
+  assert.deepEqual(rows.map((r) => r.id), ['qoder-cn']);
+  assert.ok(rows[0].hits.some((x) => x.path.includes(custom.replace(/\\/g, '/'))), '自定义配置根要成为实际证据');
+});
+
+test('发现：PATH、快捷方式、会话源与 JSONC 原生配置分别能补漏', () => {
+  const h = fixture('discover-evidence-channels');
+  fs.mkdirSync(path.join(h, '.cursor', 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(h, '.cursor', 'projects', 'a.jsonl'), '{}');
+  fs.mkdirSync(path.join(h, '.gemini'), { recursive: true });
+  fs.writeFileSync(path.join(h, '.gemini', 'config.jsonc'), '{\n  // native setting\n  "theme": "dark"\n}\n');
+  const rows = DISC.detectCandidates({
+    home: h, env: {}, platform: 'linux', shortcuts: ['DeepSeek Harness', 'QMind', 'AgentHub', 'Docker'],
+    find: (name) => (['codebuddy', 'gemini'].includes(name) ? '/opt/' + name : name === 'cursor' ? '/opt/cursor' : null), registry: [],
+  });
+  assert.deepEqual(rows.map((r) => r.id).sort(), ['codebuddy', 'cursor', 'deepseek-harness', 'gemini']);
+  assert.ok(rows.find((r) => r.id === 'codebuddy').hits.some((x) => x.kind === '可执行'));
+  assert.ok(rows.find((r) => r.id === 'deepseek-harness').hits.some((x) => x.kind === '快捷方式'));
+  assert.ok(rows.find((r) => r.id === 'cursor').hits.some((x) => x.kind === '目录'));
+  assert.ok(rows.every((r) => r.surface), '每个发现项都要标明桌面、CLI 或扩展类型');
+});
+
+test('发现：Windows 扫描根与开始菜单从环境变量派生，不写死盘符', () => {
+  const h = fixture('discover-win-roots');
+  const home = path.join(h, 'home');
+  const appData = path.join(h, 'roaming');
+  const local = path.join(h, 'local');
+  const programFiles = path.join(h, 'custom-program-files');
+  const programData = path.join(h, 'custom-program-data');
+  fs.mkdirSync(path.join(programFiles, 'EnvAgent', 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(programFiles, 'EnvAgent', 'sessions', 'a.jsonl'), '{}');
+  const rows = DISC.scanHosts({ home, env: { APPDATA: appData, LOCALAPPDATA: local, ProgramFiles: programFiles }, platform: 'win32', knownPaths: [] });
+  assert.ok(rows.some((r) => r.label === 'EnvAgent'), 'ProgramFiles 环境变量指向的安装根要能扫到');
+  const menu = path.join(programData, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+  fs.mkdirSync(menu, { recursive: true });
+  fs.writeFileSync(path.join(menu, 'MenuAgent.lnk'), 'fixture');
+  const names = DISC.startMenuShortcuts({ env: { ProgramData: programData }, platform: 'win32' });
+  assert.ok(names.includes('MenuAgent'), 'ProgramData 环境变量指向的开始菜单要能读到');
+  assert.doesNotMatch(fs.readFileSync(new URL('../src/discover.mjs', import.meta.url), 'utf8'), /C:\\ProgramData|D:\\Program Files/, 'Windows 根路径不许写死盘符');
+});
+
+test('状态：服务端只输出有本体证据的宿主，接入痕迹仍可单独诊断', async () => {
+  const { statusSnapshot } = await import('../src/status.mjs');
+  const root = fixture('status-discovery');
+  const home = fixture('status-discovery-home');
+  const cn = path.join(home, '.qoder-cn');
+  const env = {
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    ProgramData: path.join(home, 'ProgramData'),
+    QODER_CONFIG_DIR: path.join(home, 'no-qoder'),
+    QODER_CN_CONFIG_DIR: cn,
+    CLAUDE_CONFIG_DIR: path.join(home, 'no-claude'),
+    WORKBUDDY_CONFIG_DIR: path.join(home, 'no-workbuddy'),
+    OPENCODE_CONFIG_DIR: path.join(home, 'no-opencode'),
+    CODEX_HOME: path.join(home, 'no-codex'),
+    CONVLEDGER_OPENCODE_DB: path.join(home, 'no-opencode.db'),
+  };
+  fs.mkdirSync(path.join(cn, 'skills', 'convledger'), { recursive: true });
+  fs.mkdirSync(path.join(env.QODER_CONFIG_DIR, 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(cn, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node ledger-brief.mjs' }] }] } }));
+  const snap = statusSnapshot(root, { home, env, force: true, running: {}, find: () => null, shortcuts: [], registry: [] });
+  assert.ok(!snap.hosts.some((h) => h.id === 'qoder-cn'), 'Qoder CN 只有接入痕迹时不许进入看板宿主列表');
+  assert.ok(!snap.hosts.some((h) => h.id === 'qoder'), '空 projects 目录不证明 Qoder 已安装');
+  const cnRow = snap.discovered.adapted.find((h) => h.id === 'qoder-cn');
+  assert.equal(cnRow.found, false);
+  assert.equal(cnRow.configured, true, '已写入配置与未安装要分开保留，便于诊断');
+  assert.ok(snap.hosts.every((h) => h.hostFound && h.installHits.length > 0), '可见宿主每张卡都必须带安装证据');
+});
+
+test('实时 Agent：卸载立即从列表消失，连接态看当前证据不看旧回执', async () => {
+  const base = fixture('live-agents');
+  const root = path.join(base, 'store');
+  const home = path.join(base, 'home');
+  fs.mkdirSync(root, { recursive: true });
+  const codex = path.join(home, '.codex');
+  fs.mkdirSync(path.join(codex, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(codex, 'sessions', 'a.jsonl'), '{}');
+  fs.writeFileSync(path.join(codex, 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node tool/bin/ledger-brief.mjs' }] }] } }));
+  fs.writeFileSync(path.join(codex, 'config.toml'), '[mcp_servers.convledger]\ncommand = "node"\n');
+  const exe = path.join(base, 'bin', 'codex.exe');
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  fs.writeFileSync(exe, 'fake');
+  const env = {
+    APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    ProgramData: path.join(home, 'ProgramData'), CODEX_HOME: codex,
+    QODER_CONFIG_DIR: path.join(home, 'no-qoder'), QODER_CN_CONFIG_DIR: path.join(home, 'no-qoder-cn'),
+    CLAUDE_CONFIG_DIR: path.join(home, 'no-claude'), WORKBUDDY_CONFIG_DIR: path.join(home, 'no-workbuddy'),
+    OPENCODE_CONFIG_DIR: path.join(home, 'no-opencode'), CONVLEDGER_OPENCODE_DB: path.join(home, 'no-opencode.db'),
+  };
+  const skillDir = skillTargets({ home, env }).find((t) => t.client === 'codex')?.dir;
+  assert.ok(skillDir, 'Skill 落点要能按家取到');
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# convledger');
+  const { recordIntegrationReceipt } = await import('../src/integration-state.mjs');
+  recordIntegrationReceipt(root, {
+    host: 'codex', action: 'connect', state: 'failed',
+    steps: [{ name: 'Hook', layer: 'Hook', script: 'x', ok: false, exitCode: 1, output: '旧失败' }],
+  });
+  const find = (n) => (n === 'codex' ? exe : null);
+  const registry = [{ name: 'Codex', publisher: 'OpenAI', installLocation: base, uninstallString: `"${exe}"` }];
+  const first = liveAgentSnapshot(root, { home, env, now: 1000, find, registry, shortcuts: [], running: {} });
+  const codexRow = first.hosts.find((h) => h.id === 'codex');
+  assert.ok(codexRow, '本机装着 Codex 就要出现在实时列表');
+  assert.equal(codexRow.state, 'installed', '当前三层证据齐全就是已连接——旧失败回执不许压住');
+  assert.equal(codexRow.lastOperation.state, 'failed', '最近一次操作失败仍要单独展示，便于重试');
+  // 模拟卸载：本体目录、PATH 可执行与注册表证据同时消失。
+  fs.rmSync(codex, { recursive: true, force: true });
+  fs.rmSync(exe, { force: true });
+  const second = liveAgentSnapshot(root, { home, env, now: 2000, find: () => null, registry: [], shortcuts: [], running: {} });
+  assert.ok(!second.hosts.some((h) => h.id === 'codex'), '卸载后 Codex 必须立刻从看板列表消失');
+  assert.ok(!second.discovered.adapted.some((r) => r.id === 'codex' && r.found), '已适配家不能靠持久证据留在本机列表');
+});
+
+test('本机 Agent 存在口径：配置/会话残留不算装，快捷方式目标没了也不算装', async () => {
+  const base = fixture('agent-body-evidence');
+  const home = path.join(base, 'home');
+  const root = path.join(base, 'store');
+  const env = {
+    APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    ProgramData: path.join(home, 'ProgramData'), CODEX_HOME: path.join(home, '.codex'),
+    QODER_CONFIG_DIR: path.join(home, 'no-qoder'), QODER_CN_CONFIG_DIR: path.join(home, 'no-qoder-cn'),
+    CLAUDE_CONFIG_DIR: path.join(home, 'no-claude'), WORKBUDDY_CONFIG_DIR: path.join(home, 'no-workbuddy'),
+    OPENCODE_CONFIG_DIR: path.join(home, 'no-opencode'), CONVLEDGER_OPENCODE_DB: path.join(home, 'no-opencode.db'),
+  };
+  // 1) 已适配家只剩配置与会话痕迹：不进看板。
+  const ghost = path.join(home, '.codex');
+  fs.mkdirSync(path.join(ghost, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(ghost, 'sessions', 'a.jsonl'), '{}');
+  fs.writeFileSync(path.join(ghost, 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node x.mjs' }] }] } }));
+  const residual = liveAgentSnapshot(root, { home, env, now: 1000, find: () => null, registry: [], shortcuts: [], running: {} });
+  assert.ok(!residual.hosts.some((h) => h.id === 'codex'), '只剩配置/会话时 Codex 不该出现——卸载残留不是本机 Agent');
+
+  // 2) 候选家靠快捷方式：目标还在就算装，目标删了立刻消失。
+  const exe = path.join(base, 'bin', 'doubao.exe');
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  fs.writeFileSync(exe, 'fake');
+  const withTarget = liveAgentSnapshot(root, { home, env, now: 2000, find: () => null, registry: [], shortcuts: [{ name: '豆包', target: exe }], running: {} });
+  assert.ok(withTarget.discovered.candidates.some((c) => c.id === 'doubao'), '快捷方式目标还在，豆包应被检出');
+  fs.rmSync(exe, { force: true });
+  const removed = liveAgentSnapshot(root, { home, env, now: 3000, find: () => null, registry: [], shortcuts: [{ name: '豆包', target: path.join(base, 'bin', 'gone.exe') }], running: {} });
+  assert.ok(!removed.discovered.candidates.some((c) => c.id === 'doubao'), '快捷方式目标已删就是卸载残留，豆包必须消失');
+});
+
+test('D1.4 接入回执：原子持久化、保留步骤与退出码，敏感输出脱敏并限长', async () => {
+  const { recordIntegrationReceipt, latestIntegrationReceipt, integrationReceiptsFile } = await import('../src/integration-state.mjs');
+  const base = fixture('d14-receipts');
+  const root = path.join(base, 'store');
+  fs.mkdirSync(root, { recursive: true });
+  const receipt = recordIntegrationReceipt(root, {
+    host: 'qoder-cn', client: 'qoder-cn', action: 'mcp', state: 'failed',
+    steps: [{
+      name: 'MCP', layer: 'MCP', script: 'tool/hooks/install.mjs', ok: false, exitCode: 1,
+      output: '\u001b[31mfailed\u001b[0m Bearer topsecret ?token=querysecret api_key=assignsecret https://u:p@example.test/x\n' + 'x'.repeat(5000),
+      error: 'password=hunter2',
+    }],
+  });
+  assert.ok(receipt.operationId && receipt.startedAt && receipt.finishedAt, '回执必须有操作 id 与起止时间');
+  assert.equal(receipt.steps[0].exitCode, 1);
+  assert.equal(receipt.steps[0].outputTruncated, true);
+  assert.ok(receipt.steps[0].output.length <= 4000, '步骤输出必须有上限');
+  const raw = fs.readFileSync(integrationReceiptsFile(root), 'utf8');
+  for (const secret of ['topsecret', 'querysecret', 'assignsecret', 'u:p@', 'hunter2']) assert.ok(!raw.includes(secret), `回执不得落盘敏感值 ${secret}`);
+  assert.deepEqual(latestIntegrationReceipt(root, 'qoder-cn'), receipt, '写后要能原样读回');
+  assert.deepEqual(fs.readdirSync(path.dirname(integrationReceiptsFile(root))).filter((f) => f.endsWith('.tmp')), [], '原子写不得遗留临时文件');
+  recordIntegrationReceipt(root, { host: 'qoder', action: 'hooks', state: 'success', steps: [] });
+  assert.equal(latestIntegrationReceipt(root, 'qoder-cn').operationId, receipt.operationId, '不同宿主的回执不能互相覆盖');
+});
+
+test('D1.4 六态契约：失败优先于版本，缺 MCP 是 partial，版本落后压过层证据', async () => {
+  const { deriveHostState, HOST_STATES, HOST_STATE_LABELS } = await import('../src/integration-state.mjs');
+  const layers = { hooks: { installed: true }, mcp: { installed: true }, skill: { installed: true } };
+  const required = ['hooks', 'mcp', 'skill'];
+  assert.deepEqual(HOST_STATES, ['off', 'partial', 'installed', 'failed', 'outdated', 'running-old']);
+  assert.equal(HOST_STATE_LABELS.installed, '已连接');
+  assert.equal(deriveHostState({ layers: {}, required }).state, 'off');
+  assert.equal(deriveHostState({ layers: { ...layers, mcp: { installed: false } }, required }).state, 'partial');
+  assert.equal(deriveHostState({ layers, required }).state, 'partial', '只有磁盘证据、没有成功回执不能称已连接');
+  assert.equal(deriveHostState({ layers: {}, required, version: { state: 'outdated', detail: '水位旧' } }).state, 'outdated', '版本态仍按冻结优先级压过层证据');
+  const success = { state: 'success', steps: [] };
+  assert.equal(deriveHostState({ layers, required, receipt: success }).state, 'installed');
+  assert.equal(deriveHostState({ layers, required, receipt: success, version: { state: 'outdated', detail: '水位旧' } }).state, 'outdated');
+  assert.equal(deriveHostState({ layers, required, receipt: success, version: { state: 'running-old', detail: 'Hub 旧' } }).state, 'running-old');
+  const failed = { state: 'failed', steps: [{ name: 'MCP', ok: false, exitCode: 7 }] };
+  const bad = deriveHostState({ layers, required, receipt: failed, version: { state: 'running-old' } });
+  assert.equal(bad.state, 'failed', '最近一次操作失败必须最优先');
+  assert.match(bad.detail, /MCP.*7/, '失败态要带步骤与退出码');
+});
+
+test('D1.4 MCP 操作：失败入回执、修复后重试成功，安装与摘除都不改 Hooks', async () => {
+  const { runIntegration, statusEnvironment } = await import('../src/status.mjs');
+  const { latestIntegrationReceipt } = await import('../src/integration-state.mjs');
+  const base = fixture('d14-mcp-retry');
+  const root = path.join(base, 'store');
+  const home = path.join(base, 'home');
+  const conf = path.join(home, '.qoder-cn');
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(conf, { recursive: true });
+  const file = path.join(conf, 'settings.json');
+  fs.writeFileSync(file, '{ invalid json', 'utf8');
+  const opts = { root, home, env: statusEnvironment({ QODER_CN_CONFIG_DIR: conf }), repo: path.resolve(tools, '..') };
+  const failed = runIntegration('qoder-cn', 'mcp', opts);
+  assert.equal(failed.ok, false);
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.persisted, true);
+  assert.equal(failed.steps[0].exitCode, 1, 'MCP 安装失败不能仍退出 0');
+  assert.equal(latestIntegrationReceipt(root, 'qoder-cn').state, 'failed');
+  assert.equal(fs.readFileSync(file, 'utf8'), '{ invalid json', '失败不能覆盖坏配置');
+
+  const hooks = { Stop: [{ hooks: [{ command: 'node keep-me.mjs' }] }] };
+  fs.writeFileSync(file, JSON.stringify({ hooks, custom: { keep: true } }), 'utf8');
+  const recovered = runIntegration('qoder-cn', 'mcp', opts);
+  assert.equal(recovered.ok, true, recovered.persistenceError || recovered.steps.map((s) => s.output).join('\n'));
+  assert.equal(latestIntegrationReceipt(root, 'qoder-cn').state, 'success');
+  let config = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.ok(config.mcpServers.convledger, 'MCP 重试后应注册成功');
+  assert.deepEqual(config.hooks, hooks, 'MCP-only 安装不得重写 Hooks');
+  assert.deepEqual(config.custom, { keep: true }, 'MCP-only 安装不得覆盖其他配置');
+
+  const removed = runIntegration('qoder-cn', 'mcp-remove', opts);
+  assert.equal(removed.ok, true);
+  config = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(config.mcpServers?.convledger, undefined);
+  assert.deepEqual(config.hooks, hooks, 'MCP-only 摘除不得重写 Hooks');
+  assert.deepEqual(config.custom, { keep: true });
+});
+
+test('D1.4 断开：Hook 配置缺失时仍摘除独立 MCP 文件，不写假成功回执', async () => {
+  const { runIntegration, statusEnvironment } = await import('../src/status.mjs');
+  const { latestIntegrationReceipt } = await import('../src/integration-state.mjs');
+  const base = fixture('d14-disconnect-independent-mcp');
+  const root = path.join(base, 'store');
+  const home = path.join(base, 'home');
+  const conf = path.join(home, '.workbuddy');
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(conf, { recursive: true });
+  const mcpFile = path.join(conf, 'mcp.json');
+  fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { convledger: { command: 'node' }, other: { command: 'keep' } }, custom: true }));
+  const opts = { root, home, env: statusEnvironment({ WORKBUDDY_CONFIG_DIR: conf }), repo: path.resolve(tools, '..') };
+  const result = runIntegration('workbuddy', 'disconnect', opts);
+  assert.equal(result.ok, true, result.steps.map((s) => s.output).join('\n'));
+  assert.equal(fs.existsSync(path.join(conf, 'settings.json')), false, '断开不应创建缺失的 Hook 配置');
+  const config = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
+  assert.equal(config.mcpServers?.convledger, undefined, '独立 MCP 文件里的本工具条目必须摘除');
+  assert.deepEqual(config.mcpServers.other, { command: 'keep' }, '别人的 MCP 条目必须保留');
+  assert.equal(config.custom, true, '其他顶层配置必须保留');
+  assert.equal(latestIntegrationReceipt(root, 'workbuddy').state, 'success');
+});
+
+test('D1.4 真实接入证据：Hook 与 Skill 齐全但缺 MCP 时仍为 partial，功能表使用临时 HOME', async () => {
+  const { integrationEvidence } = await import('../src/status.mjs');
+  const { deriveHostState } = await import('../src/integration-state.mjs');
+  const base = fixture('d14-evidence');
+  const root = path.join(base, 'store');
+  const home = path.join(base, 'home');
+  const conf = path.join(home, '.qoder-cn');
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(path.join(conf, 'skills', 'convledger'), { recursive: true });
+  fs.writeFileSync(path.join(conf, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node ledger-brief.mjs' }] }] } }));
+  fs.writeFileSync(path.join(conf, 'skills', 'convledger', 'SKILL.md'), '# fixture\n');
+  const env = { QODER_CN_CONFIG_DIR: conf };
+  const evidence = integrationEvidence({ root, home, env });
+  const ev = evidence['qoder-cn'];
+  assert.equal(ev.hooks.installed, true);
+  assert.equal(ev.skill.installed, true);
+  assert.equal(ev.mcp.installed, false);
+  assert.equal(deriveHostState({ layers: ev, required: ['hooks', 'mcp', 'skill'] }).state, 'partial');
+  const features = buildFeatures({ root, home, env });
+  assert.match(features.features.find((f) => f.id === 'hooks').detail, /1\/6 家/);
+  assert.match(features.features.find((f) => f.id === 'skill').detail, /1\/6 家/);
+});
+
+test('D1.4 显式连接：配置根缺失时创建并真实接入，不再跳过却报成功', async () => {
+  const { runIntegration, statusEnvironment, integrationEvidence } = await import('../src/status.mjs');
+  const base = fixture('d14-ensure-config');
+  const root = path.join(base, 'store');
+  const home = path.join(base, 'home');
+  const conf = path.join(home, '.qoder');
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  const env = statusEnvironment({ QODER_CONFIG_DIR: conf });
+  const result = runIntegration('qoder', 'connect', { root, home, env, repo: path.resolve(tools, '..') });
+  assert.equal(result.ok, true, result.steps.map((s) => s.output).join('\n'));
+  const evidence = integrationEvidence({ root, home, env }).qoder;
+  assert.equal(evidence.hooks.installed, true, '显式连接必须创建配置根并写入 Hook');
+  assert.equal(evidence.mcp.installed, true, '显式连接必须注册 MCP');
+  assert.equal(evidence.skill.installed, true, '显式连接必须安装 Skill');
+});
+
+test('D1.4 状态缓存：store、HOME 与宿主配置环境共同隔离，同作用域复用', async () => {
+  const { statusSnapshot, statusScope, invalidateStatusCache } = await import('../src/status.mjs');
+  const base = fixture('d14-status-scope');
+  const root = path.join(base, 'store');
+  const home = path.join(base, 'home');
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  invalidateStatusCache();
+  const env = { QODER_CN_CONFIG_DIR: path.join(home, 'a') };
+  const opts = { home, env, now: Date.parse('2026-11-30T12:00:00Z'), running: {}, library: { groups: [] } };
+  const first = statusSnapshot(root, { ...opts, force: true });
+  assert.equal(statusSnapshot(root, opts), first, '同作用域 TTL 内必须复用缓存');
+  const changedEnv = statusSnapshot(root, { ...opts, env: { ...env, QODER_CN_CONFIG_DIR: path.join(home, 'b') } });
+  assert.notEqual(changedEnv, first, '宿主配置目录变化不能读到旧状态');
+  const changedHome = statusSnapshot(root, { ...opts, home: path.join(base, 'other-home') });
+  assert.notEqual(changedHome, first, 'HOME 变化不能读到旧状态');
+  assert.equal(statusScope(root, opts), statusScope(path.join(root, 'nested', '..'), opts), '规范化 store root 必须同作用域');
+  assert.notEqual(statusScope(path.join(base, 'other-store'), opts), statusScope(root, opts));
+});
+
+test('D1.4 App 磁盘快照：schema 2 且只回同 HOME/配置作用域', async () => {
+  const { writeAppSnapshot, readAppSnapshot } = await import('../src/refresh.mjs');
+  const base = fixture('d14-app-scope');
+  const root = path.join(base, 'store');
+  const home = path.join(base, 'home');
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  const env = { QODER_CN_CONFIG_DIR: path.join(home, 'a') };
+  writeAppSnapshot(root, { status: { hosts: [] }, sessions: { groups: [] }, revision: 'r1', home, env });
+  const same = readAppSnapshot(root, { home, env });
+  assert.equal(same.schema, 2);
+  assert.equal(same.revision, 'r1');
+  assert.equal(readAppSnapshot(root, { home, env: { ...env, QODER_CN_CONFIG_DIR: path.join(home, 'b') } }), null, '配置作用域不同必须冷开');
+  assert.equal(readAppSnapshot(root, { home: path.join(base, 'other-home'), env }), null, 'HOME 不同必须冷开');
+});
+
+test('D1.4 宿主卡 UI：服务端六态、常驻失败回执与重试，不再本地乐观覆盖', () => {
+  const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(js, /\b(?:MCP_LOCAL|SKILL_LOCAL|HOOK_LOCAL|mcpOverride|skillOverride|hookOverride)\b/, '接入状态不能由前端本地布尔值乐观改写');
+  for (const state of ['partial', 'installed', 'failed', 'outdated', 'running-old']) assert.match(js, new RegExp(`['\"]?${state}['\"]?:`), `宿主卡缺六态 ${state}`);
+  assert.match(js, /function operationReceipt\(card, receipt\)/, '每张宿主卡要能渲染持久回执');
+  assert.match(js, /重试此操作/, '失败回执要提供原操作重试');
+  assert.match(js, /h\.stateDetail/, '状态详情要进入卡片提示');
+  assert.match(js, /!h\.state \|\| h\.state === 'installed'/, '汇总已连接必须要求服务端状态健康');
+  assert.ok(js.indexOf('operationReceipt(card, res)') > 0 && js.indexOf('operationReceipt(card, res)') < js.indexOf('load(true);', js.indexOf('operationReceipt(card, res)')), '操作完成后必须先落服务端回执再强制刷新快照');
+});
+
+test('活动表：追加/去重/过期/损坏行，供看板顶部轮播细化', async () => {
+  const { writeActivity, readActivities, activityFile, ACTIVITY_KEEP } = await import('../src/activity.mjs');
+  const root = fixture('activity-log');
+  const now = Date.now();
+  assert.equal(writeActivity({ toolRoot: root, now, kind: 'closeout', host: 'workbuddy', detail: '用户画像', session: 'abc12345' }).ok, true);
+  assert.equal(writeActivity({ toolRoot: root, now: now + 1000, kind: 'worker', detail: '正在更新面板' }).ok, true);
+  // 同类同 host 同 detail 再写一条：读的时候按最新去重，只留一条
+  writeActivity({ toolRoot: root, now: now + 2000, kind: 'closeout', host: 'workbuddy', detail: '用户画像', session: 'abc12345' });
+  const rows = readActivities({ toolRoot: root, now: now + 3000 });
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].kind, 'closeout', '最新一条在前');
+  assert.equal(rows[0].host, 'workbuddy');
+  assert.equal(rows[0].detail, '用户画像');
+  // 过期：超过 TTL 的活动不算「正在做」
+  assert.deepEqual(readActivities({ toolRoot: root, now: now + 11 * 60 * 1000 }), []);
+  // 非法 kind 不写；读不到文件回空；坏行跳过
+  assert.equal(writeActivity({ toolRoot: root, now, kind: 'bogus' }).ok, false);
+  assert.deepEqual(readActivities({ toolRoot: fixture('activity-empty') }), []);
+  fs.appendFileSync(activityFile(root), 'not-json\n');
+  assert.equal(readActivities({ toolRoot: root, now: now + 3000 }).length, 2, '坏行不影响正常活动');
+  // 容量保护：写超过上限条，文件行数不超过 KEEP
+  for (let i = 0; i < ACTIVITY_KEEP + 10; i++) writeActivity({ toolRoot: root, now: now + 3000 + i, kind: 'worker', detail: 'step' + i });
+  const lines = fs.readFileSync(activityFile(root), 'utf8').trim().split('\n');
+  assert.ok(lines.length <= ACTIVITY_KEEP, '活动表只保留最近 N 条');
+  // 补账结束要当场撤掉自己的「正在补 X」，不能靠 10 分钟 TTL 慢慢过期；只清自己 session。
+  const { clearActivities } = await import('../src/activity.mjs');
+  const solo = fs.mkdtempSync(path.join(os.tmpdir(), 'activity-clear-'));
+  try {
+    writeActivity({ toolRoot: solo, now, kind: 'closeout', host: 'qoder', detail: '用户画像', session: 'mine' });
+    writeActivity({ toolRoot: solo, now, kind: 'closeout', host: 'claude-code', detail: '阶段', session: 'other' });
+    assert.equal(clearActivities({ toolRoot: solo, session: 'mine' }).removed, 1);
+    const left = readActivities({ toolRoot: solo, now });
+    assert.equal(left.length, 1, '别的会话活动不能被清掉');
+    assert.equal(left[0].host, 'claude-code');
+    assert.equal(clearActivities({ toolRoot: solo, session: 'mine' }).removed, 0, '重复清理幂等');
+  } finally { fs.rmSync(solo, { recursive: true, force: true }); }
+  // 守住注入口：合成会话绝不能写进真实 tool/out/activity.jsonl 冒充「正在补」。
+  const autoSrc = fs.readFileSync(new URL('../src/closeout-auto.mjs', import.meta.url), 'utf8');
+  assert.match(autoSrc, /activityRoot = TOOL/, '活动表根必须可注入');
+  assert.match(autoSrc, /clearActivities\(\{ toolRoot: activityRoot, session: sessionId \}\)/, '补账结束必须撤掉本会话活动');
+});
+
+test('看板顶部：旋转圈轮播细文案（看板步骤 + 宿主补账）', () => {
+  const appJs = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  const appHtml = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
+  const block = appJs.slice(appJs.indexOf('var JOB_LABEL'), appJs.indexOf('function render(st, sess)'));
+  assert.match(appHtml, /id="updatingText"/, '旋转圈要有可替换的文案节点');
+  assert.match(block, /status: '正在更新面板'/, '看板刷新步骤要有中文文案');
+  assert.match(block, /sweep: '正在自动建账'/, '建账步骤要有文案');
+  assert.match(block, /正在补/, '宿主补账要有「正在补」文案');
+  assert.match(block, /hostLabel\(st, a\.host\)/, '活动要带宿主名');
+  assert.match(block, /setInterval/, '多条活动要轮播');
+  assert.match(block, /3000/, '每条轮播 3 秒');
+});
+
+test('活动表：worker 在飞 job 暴露给 status.json', async () => {
+  const { createRefresh } = await import('../src/refresh.mjs');
+  const r = createRefresh();
+  assert.deepEqual(r.runningJobs(), [], '刚创建不该有在飞 job');
+  r.stop();
+});
+
+test('发现：已适配家的配置目录与 Docker 容器不再当疑似新家', () => {
+  const h = fixture('discover-dedupe');
+  const mk = (p, files = []) => {
+    fs.mkdirSync(p, { recursive: true });
+    for (const f of files) { fs.mkdirSync(path.dirname(path.join(p, f)), { recursive: true }); fs.writeFileSync(path.join(p, f), '{}'); }
+  };
+  mk(path.join(h, '.claude', 'projects'), ['a.jsonl']);       // 已适配家
+  mk(path.join(h, '.codex', 'sessions'), ['a.jsonl']);        // 已适配家
+  mk(path.join(h, 'Docker', 'tasks'), ['1.json']);            // 容器任务，不是会话
+  mk(path.join(h, 'realagent', 'sessions'), ['a.jsonl']);     // 真新家
+  const rows = DISC.scanHosts({ home: h, env: {}, platform: 'linux', knownPaths: [] });
+  assert.deepEqual(rows.map((r) => r.label), ['realagent'], '已适配家与 Docker 不列；只留真疑似');
+});
+
+test('MCP 检查覆盖全部宿主：每家用自己的注册位，不许回落 Qoder 路径', () => {
+  const src = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
+  const feat = src('../src/features.mjs');
+  const stat = src('../src/status.mjs');
+  // features 状态条：8 家都要在检查表里，且各自指向自己的文件
+  for (const [name, file] of [
+    ['Qoder', '.qoder'],
+    ['Qoder CN', '.qoder-cn'],
+    ['Claude', '.claude.json'],
+    ['WorkBuddy', 'mcp.json'],
+    ['OpenCode', 'opencode.jsonc'],
+    ['Codex', 'config.toml'],
+    ['Trae CN', 'Trae CN'],
+    ['CodeBuddy', '.codebuddy.json'],
+  ]) {
+    assert.ok(feat.includes(`['${name}',`), `features MCP 检查表缺 ${name}`);
+    assert.ok(feat.includes(file), `features MCP 检查表缺 ${name} 的注册位 ${file}`);
+  }
+  assert.match(feat, /全部宿主的真实注册位都要查/, '检查口径注释要写清不留回落');
+  // status.mjs 的 mcpOf：八家分派齐全，不能再把 qoder-cn/trae-cn/codebuddy 落到 Qoder settings.json
+  for (const id of ['qoder-cn', 'trae-cn', 'codebuddy', 'workbuddy', 'opencode', 'codex', 'claude-code']) {
+    assert.match(stat, new RegExp(`id === '${id}'`), `mcpOf 缺 ${id} 的独立注册位`);
+  }
+  assert.match(stat, /不能把 qoder-cn \/ trae-cn \/ codebuddy 都回落到 Qoder 的 settings\.json/, 'status 检查口径注释要写清');
+  assert.match(stat, /QODER_CN_CONFIG_DIR[\s\S]{0,120}\.qoder-cn/, 'Qoder CN 用独立配置目录');
+  assert.match(stat, /CODEBUDDY_HOME[\s\S]{0,80}\.codebuddy\.json/, 'CodeBuddy 用 ~/.codebuddy.json');
+  assert.match(stat, /Trae CN['"], 'User', 'mcp\.json/, 'Trae CN 用 %APPDATA%/Trae CN/User/mcp.json');
+});
+
+test('RULES §17：全局生效——运行逻辑不绑死本机，后台功能前台可见', () => {
+  const src = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
+  // 1. 运行逻辑里不许出现绑死本机用户名/盘符/仓库路径的硬编码。
+  //    只扫真正会执行的代码；文档/PRD/out 派生是历史事实记录，豁免。
+  const runtime = [
+    '../src/llm.mjs', '../src/map.mjs', '../src/cli.mjs', '../src/closeout-auto.mjs',
+    '../src/features.mjs', '../src/status.mjs', '../src/setup.mjs', '../src/discover.mjs',
+    '../hooks/install.mjs', '../web/app.js',
+  ];
+  const machineBound = /C:\\Users\\|C:\/Users\/|D:\\mycode|D:\/mycode|D:\\tools|D:\/tools/;
+  for (const p of runtime) {
+    const text = src(p);
+    const bad = text.split(/\r?\n/).filter((l) => machineBound.test(l) && !/^\s*(\/\/|\*|\/\*)/.test(l));
+    assert.equal(bad.length, 0, `${p} 有绑死本机的运行逻辑：${bad[0]?.slice(0, 120) ?? ''}`);
+  }
+  // 2. codex-hook.cmd 必须由安装器运行时生成（process.execPath + SCRIPT），不把死路径提交进仓库。
+  const hooks = src('../hooks/install.mjs');
+  assert.match(hooks, /fs\.writeFileSync\(wrap,[\s\S]{0,160}\$\{process\.execPath\}[\s\S]{0,120}\$\{SCRIPT\}/,
+    'codex wrapper 必须按运行时路径生成');
+  // 3. 后台功能前台必须可见：模型目录刷新 + 便宜模型策略 + 弃用，三样都能在页面读到。
+  const app = src('../web/app.js');
+  const map = src('../src/map.mjs');
+  assert.match(map, /refreshCatalog/, 'hub 要提供模型目录刷新入口');
+  assert.match(map, /catalogRefreshedAt/, 'hub 要返回目录刷新时间');
+  assert.match(map, /modelGone/, 'hub 要返回当前模型是否已下线');
+  assert.match(app, /refreshCatalog/, '页面要能触发模型目录刷新');
+  assert.match(app, /后台模型策略/, '总览区要显示后台模型策略');
+  // 4. 刷新是底层通用实现：按当前端点重探，不写死 Magpie / 某台机器。
+  const llm = src('../src/llm.mjs');
+  assert.match(llm, /export async function refreshModelCatalog/, '刷新必须是底层函数');
+  assert.match(llm, /probeEndpoints\(String\(cfg\.apiKey/, '刷新按当前配置的端点与 key 重探');
+  assert.match(llm, /catalogRefreshedAt/, '刷新要留时间戳');
+  assert.match(llm, /currentGone/, '刷新要报告当前模型是否下线，而不是静默改用户选择');
+});
+
+test('Qoder CN 适配：会话源、hooks、Skill、MCP 与去重', () => {
+  const src = (p) => fs.readFileSync(new URL(p, import.meta.url), 'utf8');
+  assert.match(src('../src/setup.mjs'), /id: 'qoder-cn'[\s\S]{0,160}QODER_CN_CONFIG_DIR[\s\S]{0,100}\.qoder-cn[\s\S]{0,60}\/projects/, 'Qoder CN 要作为独立会话源登记');
+  const hooks = src('../hooks/install.mjs');
+  assert.match(hooks, /'qoder-cn'[\s\S]{0,200}QODER_CN_CONFIG_DIR/, 'hooks 安装目标指向 ~/.qoder-cn');
+  assert.match(hooks, /client === 'qoder-cn'[\s\S]{0,140}settings\.json/, 'MCP 注册到 Qoder CN 的 settings.json');
+  assert.match(src('../skill/install.mjs'), /client: 'qoder-cn'[\s\S]{0,80}qoderCnDir/, 'Skill 安装到 ~/.qoder-cn/skills');
+  assert.match(src('../src/discover.mjs'), /\['\.qoder', '\.qoder-cn'/, '.qoder-cn 不再列成疑似新家');
+  assert.match(src('../src/cli.mjs'), /\['qoder', 'qoder-cn', 'claude-code'\]/, 'setup 的 MCP 计划包含 Qoder CN');
+  assert.match(src('../web/app.js'), /'qoder-cn': 'Qoder CN'/, '看板宿主名映射包含 Qoder CN');
+  assert.match(src('../src/connection.mjs'), /id: 'qoder-cn', label: 'Qoder CN'/, '连接状态要统计 Qoder CN hooks');
+});
+
+// 2026-11-28 桌面端两修：托盘只唤起可见窗；错题页随窗口缩放不溢出。
+test('托盘单击只聚焦可见应用窗，不恢复停泊的热窗（黑窗回归）', () => {
+  const src = fs.readFileSync(new URL('../tray.ps1', import.meta.url), 'utf8');
+  const show = (src.match(/function Show-App \{[\s\S]*?\n\}/) || [''])[0];
+  assert.ok(show, 'Show-App 函数找不到了');
+  assert.match(show, /Only a VISIBLE window is a real board/, '要写明只有可见窗才是真看板');
+  assert.match(show, /\$visible = @\(\$wins \| Where-Object \{ \$\_\.Visible \}\)/, '必须先过滤出可见窗');
+  assert.match(show, /foreach \(\$w in \$wins\) \{\s*\n\s*if \(-not \$w\.Visible\)/, '停泊的隐藏窗要逐个关掉');
+  assert.doesNotMatch(show, /ShowWindowAsync\(\$h, 5\)/, '不许再把隐藏热窗显示出来（旧 token = 黑窗）');
+  const start = (src.match(/function Start-App \{[\s\S]*?\n\}/) || [''])[0];
+  assert.match(start, /@\(AppWindows\)\.Count -gt 0/, 'Start-App 要等旧窗关掉再开，避免双窗');
+});
+
+test('错题页随应用窗缩放：网格列可收缩、作用域限本页、字号按宽度 clamp', () => {
+  const css = fs.readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+  assert.match(css, /\.mgrid \{ display: grid; grid-template-columns: minmax\(0, 1fr\)/, '错题网格列必须可收缩，否则长原文会把整页撑爆');
+  assert.match(css, /#view-mistakes \.panel \{ min-width: 0; max-width: 100%; overflow-x: clip; \}/, '错题页 panel 要在自己的作用域里收进容器，不动通用 .panel');
+  assert.match(css, /\.mtitle \{ flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis/, '长标题窄窗 ellipsis 不能整行撑爆');
+  const mmeta = (css.match(/\.mmeta \{[^}]*\}/) || [''])[0];
+  assert.match(mmeta, /flex-wrap: wrap/, '元信息要换行');
+  assert.match(mmeta, /font-size: clamp\(/, '元信息字号要随宽度缩');
+  assert.match(css, /\.mops \{ display: flex; flex-wrap: wrap;/, '操作按钮窄窗要换行');
+});
+
+// 2026-11-28 远端更新检测：5s 卡在 git ls-remote 实测 4.4–5.3s 的边界上，三次检查两次误报「远端不可达」。
+test('远端更新检测超时留足余量，brief 只读缓存不联网', async () => {
+  const { GIT_TIMEOUT_MS } = await import('../src/remote-update.mjs');
+  assert.ok(GIT_TIMEOUT_MS >= 15000, `git ls-remote 实测 4.4–5.3s，超时必须 >=15s，收到 ${GIT_TIMEOUT_MS}`);
+  const brief = fs.readFileSync(new URL('../hooks/ledger-brief.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(brief, /checkRemote\s*\(/, 'brief 注入路径不能同步联网查远端，否则开场被 git 阻塞');
+  assert.match(brief, /remoteUpdateNotice\(\{ toolRoot: TOOL_ROOT \}\)/, 'brief 仍要只读缓存给出新版本提示');
+});
+
+// 2026-11-28 远端检查频率：启动（含重启重开）一次 + 之后每小时一次；切回可见只读缓存不联网。
+test('远端更新检查频率收敛为启动一次与每小时一次', () => {
+  const js = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
+  assert.match(js, /loadUpdate\(true\); \/\/ 启动 \/ 关窗重开 \/ 机器重启后再开/, '启动与重启必须 force 查一次');
+  assert.match(js, /updateLastCheck >= 60 \* 60 \* 1000\) loadUpdate\(true\)/, '每小时才 force 查一次');
+  assert.doesNotMatch(js, /updateLastCheck >= 5 \* 60 \* 1000\) loadUpdate\(true\)/, '不许再每 5 分钟联网');
+  const vis = (js.match(/document\.addEventListener\('visibilitychange'[\s\S]*?\n  \}\);/) || [''])[0];
+  assert.ok(vis, 'visibilitychange 处理器找不到了');
+  assert.match(vis, /loadUpdate\(false\)/, '切回可见只读缓存');
+  assert.doesNotMatch(vis, /loadUpdate\(true\)/, '切回可见不许联网');
+});
+
+// 2026-12-03 工作台「内容与架构」结构化画像：12 章固定大纲、块化排版、来源可回源、注入短包不变。
+test('工作台画像：12章固定大纲 + 块化 + 跨项目适配 + 注入短包不变（RULES §3/§16）', async () => {
+  const { buildProjectPortrait, PORTRAIT_CHAPTERS } = await import('../src/project-portrait.mjs');
+  assert.equal(PORTRAIT_CHAPTERS.length, 12, '画像固定 12 章，不许静默缺章');
+  const ids = new Set(PORTRAIT_CHAPTERS.map((c) => c.id));
+  assert.equal(ids.size, 12, '章节 id 不许重复');
+  for (const need of ['identity', 'boundary', 'status', 'overview', 'modules', 'data', 'interfaces', 'lifecycle', 'capabilities', 'engineering', 'rules', 'gaps']) {
+    assert.ok(ids.has(need), `缺章节 ${need}`);
+  }
+  // 生成器：不读会话正文、不调模型、不写存储（只读文档与源码结构）
+  const src = fs.readFileSync(new URL('../src/project-portrait.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /readView|readJsonl|session_v2|llm\.mjs|callLlm/, '画像不许读会话正文或调模型');
+  assert.match(src, /PORTRAIT_CHAPTERS/, '章节大纲要来自固定清单');
+  assert.match(src, /roleSource|chapterApplicable/, '来源走角色发现并按类型判适用性');
+  assert.match(src, /not-applicable/, '不适用章节要显式标注，不报缺失');
+  // worker 接入：失败只留缺口，不连坐 context
+  const worker = fs.readFileSync(new URL('../src/refresh-worker.mjs', import.meta.url), 'utf8');
+  assert.match(worker, /buildProjectPortrait\(\{ root, project: resolved, context \}\)/, 'worker 要生成画像');
+  assert.match(worker, /portrait = \{[\s\S]*?portrait-error/, '画像失败要留错误 DTO，不抛穿');
+  assert.match(worker, /\{ live, insights:.*context, contextCache, portrait \}/, '画像要随 detail 返回');
+  // 前端：结构化渲染优先、旧缓存回退、来源按钮、窄屏单列
+  const page = fs.readFileSync(new URL('../src/project-page.mjs', import.meta.url), 'utf8');
+  assert.match(page, /if \(D\.portrait && D\.portrait\.sections && D\.portrait\.sections\.length\) \{ renderPortrait\(box, D\.portrait\); return; \}/, '有画像走结构化，无画像回退原文');
+  assert.match(page, /function renderPortrait\(box, portrait\)/, '要有画像渲染入口');
+  for (const t of ['facts', 'table', 'flow', 'stats', 'refs']) assert.ok(page.includes(`block.type === '${t}'`), `缺块类型 ${t}`);
+  assert.match(page, /\.pf-layout\{display:grid;grid-template-columns:168px minmax\(0,1fr\)/, '桌面双栏');
+  assert.match(page, /@media\(max-width:640px\)\{\s*\.pf-layout\{grid-template-columns:1fr\}/, '窄屏单列');
+  assert.match(page, /p && p\.revision, p && p\.generatedAt/, '轮询要感知画像变化');
+  assert.match(page, /@media\(prefers-color-scheme:dark\)[\s\S]*?--panel:#181e27/, '画像卡片要随深色主题换底');
+  assert.match(page, /pf-top\{[^}]*background:var\(--soft\)/, '覆盖条用主题变量，不写死浅色');
+  // map 路由透传 + 画像来源回源（code 类型）
+  const map = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
+  assert.match(map, /readProjectSource\(root, key, sourceMatch\[1\], detail\.portrait\?\.sources \?\? \[\]\)/, '来源路由要带画像来源');
+  const pc = fs.readFileSync(new URL('../src/project-context.mjs', import.meta.url), 'utf8');
+  assert.match(pc, /source\.kind === 'code'/, 'code 来源要能回源到源码');
+  assert.match(pc, /readProjectSource\(root, key, id, extraSources = \[\]\)/, '额外来源参数');
+  assert.match(pc, /candidates\.filter\(\(file\) => fs\.existsSync/, '上下文签名只纳入实际存在的候选文档，换项目不失效');
+  assert.match(page, /not-applicable/, '前端要有不适用态样式');
+});
+
+test('工作台画像：跨项目适配——四类项目类型探测 + 章节收缩 + 无硬编码空章（RULES §3/§16）', async () => {
+  const fsx = await import('node:fs');
+  const os = await import('node:os');
+  const pathx = await import('node:path');
+  const cp = await import('node:child_process');
+  const { buildProjectProfile } = await import('../src/project-profile.mjs');
+  const { buildProjectPortrait } = await import('../src/project-portrait.mjs');
+  const base = fsx.mkdtempSync(pathx.join(os.tmpdir(), 'cl-profile-'));
+  const fixtures = [
+    { kind: 'data', label: '纯数据', files: { 'README.md': '# 温度数据集\n\n## 简介\n 气温观测数据。\n## 字段\n | 字段 | 类型 |\n |---|---|\n | ts | datetime |', 'data/x.csv': 'ts,temp\n2024,21' } },
+    { kind: 'app', label: 'APP', files: { 'README.md': '# 记账 App\n\n## 简介\n本地记账应用。\n## 边界\n不做云同步。\n## 开发\nnpm run dev 启动。', 'package.json': JSON.stringify({ name: 'a', scripts: { dev: 'vite', build: 'vite build' }, dependencies: { react: '^18' } }), 'src/App.tsx': "import { useState } from 'react';\nexport default function App(){ return null }" } },
+    { kind: 'skill', label: 'Skill', files: { 'SKILL.md': '# 蒸馏 Skill\n\n## 简介\n蒸馏提示词。\n## 用法\n/distill 触发。\n## 规则\n先读再蒸馏。', 'skills/distill.md': '# distill' } },
+    { kind: 'doc', label: '文档型', files: { 'README.md': '# 读书笔记\n\n## 简介\n阅读摘录。\n## 边界\n只收录公开出版物。' } },
+  ];
+  try {
+    for (const fx of fixtures) {
+      const dir = pathx.join(base, fx.label); fsx.mkdirSync(dir, { recursive: true });
+      for (const [file, content] of Object.entries(fx.files)) {
+        const full = pathx.join(dir, file); fsx.mkdirSync(pathx.dirname(full), { recursive: true }); fsx.writeFileSync(full, content);
+      }
+      try { cp.execFileSync('git', ['-C', dir, 'init', '-q'], { stdio: 'ignore' }); } catch { /* 无 git 也能测 */ }
+      const profile = buildProjectProfile(dir);
+      assert.equal(profile.kind, fx.kind, `${fx.label} 类型探测错误：${profile.kind}`);
+      const portrait = buildProjectPortrait({ root: dir, project: { key: 'fx', name: fx.label, root: dir }, context: null });
+      assert.equal(portrait.sections.length, 12, `${fx.label} 仍须 12 章不静默缺章`);
+      assert.ok(portrait.sections.some((s) => s.status === 'ready' || s.status === 'partial'), `${fx.label} 应有可读章节`);
+      assert.ok(portrait.sections.every((s) => ['ready', 'partial', 'missing', 'not-applicable'].includes(s.status)), `${fx.label} 不许出现未知状态`);
+      assert.equal(portrait.profile.kind, fx.kind, '画像要带项目类型');
+      for (const s of portrait.sections) {
+        assert.ok(s.blocks.length, `${fx.label}/${s.id} 不许空章`);
+        for (const srcId of s.sources) assert.ok(portrait.sources.some((x) => x.id === srcId), `${fx.label}/${s.id} 来源 ${srcId} 不在全局来源表`);
+      }
+    }
+  } finally { fsx.rmSync(base, { recursive: true, force: true }); }
+});
+
+// 2026-12-03 规则与经验跨项目兜底：账本无记忆时从项目自己的规则文档按语义标题发现（RULES §3/§16）。
+test('规则与经验：账本空时从项目文档兜底 + 原 RULES.md 路径不退化 + 回源可达（RULES §3）', async () => {
+  const fsx = await import('node:fs');
+  const osx = await import('node:os');
+  const ptx = await import('node:path');
+  const { buildProjectContext, repositoryRoot } = await import('../src/project-context.mjs');
+  const base = fsx.mkdtempSync(ptx.join(osx.tmpdir(), 'cl-rules-'));
+  // 造一个「无 git 文件、repo 上跳」的子项目：AGENTS.md 有铁律/踩坑，账本记忆为空。
+  const workspace = ptx.join(base, 'workspace');
+  const sub = ptx.join(workspace, 'my-ppt');
+  fsx.mkdirSync(sub, { recursive: true });
+  fsx.writeFileSync(ptx.join(base, '.git'), 'gitdir: nowhere\n'); // workspace 是 git 根
+  fsx.writeFileSync(ptx.join(workspace, 'AGENTS.md'), '# 工作区规则\n\n## 一、通用\n- 通用条目。\n');
+  fsx.writeFileSync(ptx.join(sub, 'AGENTS.md'), [
+    '# AGENTS.md — my-ppt 规则', '',
+    '## 二、铁律', '1. 只新增不修改原有内容：原稿一字不动。', '2. 复用现有页面为模板。', '',
+    '## 三、操作规范', '- 型号命名按前缀分类。', '',
+    '## 七、工程硬经验（踩坑必读）', '1. 写盘前必须关闭 WPS：文件被独占会 PermissionError。',
+  ].join('\n'));
+  const fullProj = { key: 'p-fixture', name: 'my-ppt', root: sub, repo: workspace,
+    counts: { sessions: 0, done: 0, inScope: 0, active: 0, awaiting: 0 }, members: [], milestones: [] };
+  try {
+    const ctx = buildProjectContext({ root: base, project: fullProj, mode: 'full' });
+    const seg = (m) => { const i = ctx.full.indexOf(m); const j = ctx.full.indexOf('##', i + 3); return i < 0 ? '' : ctx.full.slice(i + 3, j); };
+    const rules = seg('## 规则'), exp = seg('## 经验');
+    assert.match(rules, /只新增不修改原有内容/, '规则要从项目自己的 AGENTS.md 铁律发现');
+    assert.doesNotMatch(rules, /暂无有效规则/, '不能再显示暂无有效规则');
+    assert.match(exp, /关闭 WPS/, '经验要从项目文档的踩坑章节发现');
+    assert.doesNotMatch(exp, /暂无有效经验/, '不能再显示暂无有效经验');
+    const ruleSrc = ctx.sources.find((s) => s.kind === 'doc' && /my-ppt\/AGENTS\.md/.test(s.file || ''));
+    assert.ok(ruleSrc, '来源要记项目相对 repo 的路径，不能指向上层工作区');
+    assert.equal(Object.values(ctx.validation?.checks || {}).every(Boolean), true, '短包校验必须全绿');
+    // 回源路径可解析：相对 repo 拼出的绝对路径必须落在项目自己的 AGENTS.md（不越界、不串到上层）
+    const repo = repositoryRoot(sub);
+    const resolved = ptx.resolve(repo, ruleSrc.file);
+    assert.equal(resolved, ptx.join(sub, 'AGENTS.md'), '回源应解析到项目自己的 AGENTS.md');
+    assert.match(fsx.readFileSync(resolved, 'utf8'), /只新增不修改原有内容/, '回源内容要是项目自己的铁律');
+  } finally { fsx.rmSync(base, { recursive: true, force: true }); }
+});
+
+// 2026-12-03 工作台「错误」tab 重做为项目错题画像：复用按项目过滤接口、项目级统计、可读空态（RULES §3/§16）。
+test('工作台错误页：项目错题画像——按项目过滤 + 项目级统计 + 全机入口 + 注入短包不变（RULES §3）', async () => {
+  const page = fs.readFileSync(new URL('../src/project-page.mjs', import.meta.url), 'utf8');
+  assert.match(page, /fetch\('\/mistakes\.json\?all=1&project=' \+ encodeURIComponent\(D\.key\)/, '必须复用现成按项目过滤接口，不新增 hub 接口');
+  assert.match(page, /var entries = \(d\.entries \|\| \[\]\)\.filter\(function \(e\) \{ return e\.project === D\.key; \}\)/, '二次过滤确保只统计本项目');
+  assert.match(page, /renderMistakeStat\(\{ total: entries\.length, pending: pending\.length, solvable: solvable\.length, guards: guardN \}\)/, '统计卡从本项目 entries 自己算');
+  assert.match(page, /d\.guards\.byProject\[D\.key\]/, '守卫数取项目维度');
+  assert.match(page, /view=mistakes&project=/, '跳全机错题本要带当前项目过滤');
+  assert.match(page, /本项目暂无错题记录/, '空态可读，不铺短包空壳');
+  assert.match(page, /el\('summary', null, '上下文错误段（给 Agent 的注入口径）'\)/, '短包错误段折叠保留，不与统计重复');
+  assert.match(page, /\.pm-stats\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(104px,1fr\)\)/, '统计卡有自适应网格');
+  assert.match(page, /@media\(max-width:640px\)\{\s*\.pm-stats\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}/, '窄屏统计卡两列');
+  assert.match(page, /@media\(prefers-color-scheme:dark\)/, '保留深浅主题适配');
+});

@@ -84,14 +84,26 @@ export function effectiveStatus(task) {
 const a_stale_reason = (a) => (a.stale ? `acceptance-stale:${a.id}` : `acceptance-open:${a.id}`);
 
 /** 纳入范围：未取消、且不是模型单方面建议的任务。没范围就不算分母。 */
-export const inScope = (t) => t.status !== 'cancelled' && t.scopeBasis?.kind !== 'model-suggestion';
+export const TASK_SCOPES = ['in-scope', 'suggested', 'cancelled', 'unknown'];
+export function taskScope(t) {
+  if (t?.status === 'cancelled') return 'cancelled';
+  if (TASK_SCOPES.includes(t?.scope)) return t.scope;
+  if (t?.scopeBasis?.kind === 'model-suggestion') return 'suggested';
+  if (!t?.scopeBasis?.kind) return 'unknown';
+  return 'in-scope';
+}
+export const inScope = (t) => taskScope(t) === 'in-scope';
+export const taskFocus = (t) => t.status === 'done' ? { field: 'result', label: '结果' }
+  : t.status === 'blocked' ? { field: 'blocker', label: '阻塞' } : { field: 'nextAction', label: '下一步' };
 
 /** 项目与每个里程碑的计数都从这一个函数派生，页面/导出/CLI 不许各算一套。 */
 export function counts(state) {
   const empty = () => ({ inScope: 0, done: 0, active: 0, blocked: 0, awaiting: 0, unknown: 0, planned: 0, cancelled: 0 });
   const project = empty();
+  const scopeCounts = Object.fromEntries(TASK_SCOPES.map((scope) => [scope, 0]));
   const byMilestone = new Map((state.milestones ?? []).map((m) => [m.id, empty()]));
   for (const t of state.tasks ?? []) {
+    scopeCounts[taskScope(t)]++;
     const eff = effectiveStatus(t);
     const m = byMilestone.get(t.milestoneId);
     if (t.status === 'cancelled') {
@@ -100,23 +112,25 @@ export function counts(state) {
       continue;
     }
     const bucket = eff.status === 'awaiting-verification' ? 'awaiting' : eff.status;
-    if (inScope(t)) project.inScope++;
-    // 范围外的（模型单方面建议的）任务不进分母，也不能进分子：以前 done 落在 inScope 分支的
-    // else-if 里，一条建议任务做完就把计数顶成「完成 49 / 纳入范围 48」。
-    if (bucket === 'done') { if (inScope(t)) project.done++; }
-    else if (bucket in project && bucket !== 'inScope') project[bucket]++;
-    if (m) {
-      if (inScope(t)) m.inScope++;
-      if (bucket === 'done') { if (inScope(t)) m.done++; }
+    if (inScope(t)) {
+      project.inScope++;
+      if (bucket === 'done') project.done++;
+      else if (bucket in project && bucket !== 'inScope') project[bucket]++;
+    }
+    if (m && inScope(t)) {
+      m.inScope++;
+      if (bucket === 'done') m.done++;
       else if (bucket in m && bucket !== 'inScope') m[bucket]++;
     }
   }
+  scopeCounts.completionRate = project.inScope ? Math.round(project.done / project.inScope * 1000) / 10 : 0;
   return {
     project,
+    scopeCounts,
     milestones: [...byMilestone.entries()].map(([id, c]) => ({ id, ...c })),
     unorganized: (state.unresolvedUnits ?? []).filter((u) => u.state !== 'disposed').length,
     candidatesPending: (state.candidates ?? []).filter((c) => c.state === 'candidate').length,
-    scopeUnknown: (state.tasks ?? []).filter((t) => !t.scopeBasis || t.scopeBasis.kind === 'model-suggestion').length,
+    scopeUnknown: scopeCounts.unknown,
   };
 }
 
@@ -292,22 +306,41 @@ export function transitionCandidate(state, id, to, { reason = '', at = new Date(
   return c;
 }
 
+const fieldState = (value) => value === undefined || value === '' ? 'missing' : value === null ? 'unknown' : 'known';
+const fieldStates = (fields) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, fieldState(value)]));
+
 /** 只读投影：页面/CLI/导出共用，字段够回答「做到哪、欠什么」，不搬正文。 */
 export function projectView(state) {
   const c = counts(state);
   return {
     schema: state.schema, project: state.project, revision: state.revision,
     counts: c,
+    scopeCounts: c.scopeCounts,
     milestones: (state.milestones ?? []).map((m) => ({
       id: m.id, short: m.short, title: m.title, goal: m.goal,
+      scopeBasis: m.scopeBasis ?? null, order: m.order ?? null,
+      fieldStates: fieldStates({ title: m.title, goal: m.goal, scopeBasis: m.scopeBasis, order: m.order }),
       ...(c.milestones.find((x) => x.id === m.id) ?? {}),
     })),
     tasks: (state.tasks ?? []).map((t) => ({
-      id: t.id, revision: t.revision, milestoneId: t.milestoneId, short: t.short, title: t.title,
+      id: t.id, revision: t.revision, milestoneId: t.milestoneId, short: t.short, title: t.title, goal: t.goal,
       status: effectiveStatus(t).status, storedStatus: t.status, statusReason: effectiveStatus(t).reason,
+      focus: taskFocus({ status: effectiveStatus(t).status }), scope: taskScope(t), scopeBasis: t.scopeBasis ?? null, actor: t.actor ?? null,
       result: t.result, remaining: t.remaining, blocker: t.blocker, nextAction: t.nextAction,
-      acceptance: (t.acceptance ?? []).map((a) => ({ id: a.id, condition: a.condition, required: a.required !== false, kind: a.kind, result: a.result, stale: !!a.stale })),
+      acceptance: (t.acceptance ?? []).map((a) => ({
+        id: a.id, condition: a.condition, required: a.required !== false, kind: a.kind, result: a.result,
+        stale: !!a.stale, verifier: a.verifier ?? null, targetVersion: a.targetVersion ?? null,
+        evidence: a.evidence ?? [], waiver: a.waiver ?? null,
+        fieldStates: fieldStates({ condition: a.condition, verifier: a.verifier, targetVersion: a.targetVersion, evidence: a.evidence, waiver: a.waiver }),
+      })),
       dependsOn: t.dependsOn ?? [], evidence: t.evidence ?? [], sourceSessions: t.sourceSessions ?? [],
+      occurredAt: t.occurredAt ?? null, recordedAt: t.recordedAt ?? null, cancelledBy: t.cancelledBy ?? null,
+      fieldStates: fieldStates({
+        title: t.title, goal: t.goal, scopeBasis: t.scopeBasis, actor: t.actor,
+        result: t.result, remaining: t.remaining, blocker: t.blocker, nextAction: t.nextAction,
+        acceptance: t.acceptance, evidence: t.evidence, sourceSessions: t.sourceSessions,
+        occurredAt: t.occurredAt, recordedAt: t.recordedAt, cancelledBy: t.cancelledBy,
+      }),
     })),
     events: state.taskEvents ?? [],
   };

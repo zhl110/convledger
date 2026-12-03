@@ -1,4 +1,4 @@
-// Task branches and the topic layer. Design, evidence and acceptance: tool/PRD-topics.md.
+// Task branches and the topic layer. Design, evidence and acceptance: 命令手册 .
 //
 // Branches are pure structure — no model, no new prose. A branch is the run of segments
 // opened by a human ask or a pivot; a compaction never opens one (that is what made the

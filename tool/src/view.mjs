@@ -477,20 +477,34 @@ export function stepsOf(nodes, asks, tasks, frames, { splitFrom = Infinity } = {
   return { steps, links, mainSteps: n };
 }
 
-export function readView(storeDir) {
+function cardOpener(file) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const b = Buffer.alloc(8192);
+      const n = fs.readSync(fd, b, 0, b.length, 0);
+      return (b.toString('utf8', 0, n).match(/^开场: (.*)$/m)?.[1] ?? '').trim();
+    } finally { fs.closeSync(fd); }
+  } catch { return ''; }
+}
+
+export function readView(storeDir, { organizeOnly = false } = {}) {
   const read = (f) => fs.readFileSync(path.join(storeDir, f), 'utf8');
   const ledger = JSON.parse(read('ledger.json'));
   const facts = JSON.parse(read('facts.json'));
   const claims = JSON.parse(read('claims.json'));
   const segs = ledger.segments;
-  const cardText = (id) => fs.readFileSync(path.join(storeDir, 'segments', `${id}.md`), 'utf8');
   const cardOf = {};
-  for (const s of segs) cardOf[s.id] = cardText(s.id);
-  const opener = (s) => (cardOf[s.id].match(/^开场: (.*)$/m)?.[1] ?? '').trim();
+  for (const s of segs) cardOf[s.id] = organizeOnly
+    ? cardOpener(path.join(storeDir, 'segments', `${s.id}.md`))
+    : fs.readFileSync(path.join(storeDir, 'segments', `${s.id}.md`), 'utf8');
+  const opener = (s) => organizeOnly ? cardOf[s.id] : (cardOf[s.id].match(/^开场: (.*)$/m)?.[1] ?? '').trim();
   const oneline = {};
-  for (const row of read('index.md').split('\n')) {
-    const c = row.split('|').map((x) => x.trim());
-    if (/^S\d{2,}$/.test(c[1])) oneline[c[1]] = c[6];
+  if (!organizeOnly) {
+    for (const row of read('index.md').split('\n')) {
+      const c = row.split('|').map((x) => x.trim());
+      if (/^S\d{2,}$/.test(c[1])) oneline[c[1]] = c[6];
+    }
   }
 
   const hosts = Object.entries(facts.branches.hosts ?? {});
@@ -502,11 +516,11 @@ export function readView(storeDir) {
     groups[groups.length - 1].items.push(s);
   });
   const tree = deriveBranches(ledger, claims);
-  const topics = readTopics(storeDir);
+  const topics = organizeOnly ? { topics: [] } : readTopics(storeDir);
   // 人写的外挂层：notes 是标注，不是增量；requests 是续做请求。两者都只读进 payload，
   // 永不参与六条判据，也永不写成 basis:'verified'。
-  const human = readNotes(storeDir);
-  const queue = readRequests(storeDir);
+  const human = organizeOnly ? { notes: [] } : readNotes(storeDir);
+  const queue = organizeOnly ? { rows: [], bad: 0 } : readRequests(storeDir);
   const topicNames = {};
   for (const t of publishedTopics(topics)) for (const id of t.segments) (topicNames[id] ??= []).push(t.name);
 
@@ -528,8 +542,8 @@ export function readView(storeDir) {
       taskHead: tree.branches.some((b) => b.head === s.id),
       topics: topicNames[s.id] ?? [],
       t0: s.turnFrom, t1: s.turnTo, turns: s.turnTo - s.turnFrom + 1, calls: s.toolCalls,
-      rt: s.tokens.toolRoundTrip, dlg: s.tokens.dialogue, card: tok(cardOf[s.id]),
-      ts: String(s.tsFrom).slice(11, 16), tsEnd: String(s.tsTo).slice(11, 16),
+      rt: s.tokens.toolRoundTrip, dlg: s.tokens.dialogue, card: organizeOnly ? 0 : tok(cardOf[s.id]),
+      ts: String(s.tsFrom).slice(11, 16), tsEnd: String(s.tsTo).slice(11, 16), lineFrom: s.lineFrom, lineTo: s.lineTo,
       starts: s.starts.join(','), compact: !!s.isCompactSummary, attach: s.attachUnder ?? '', hash: String(s.contentHash).slice(0, 12),
       tools: Object.entries(s.tools).sort((a, x) => x[1] - a[1]).slice(0, 4).map(([k, v]) => `${k}×${v}`).join('  '),
       outs: [...new Set((s.artifacts ?? []).map((p) => String(p).split('/').pop()))].slice(0, 3).join('、'),
@@ -569,7 +583,7 @@ export function readView(storeDir) {
     return { n, id: a.id, first: g.items[0].id, count: g.items.length, who, text: text.replace(/\s+/g, ' ').trim().slice(0, 90), ts: String(a.tsFrom).slice(11, 16) };
   });
 
-  const indexTok = tok(read('index.md'));
+  const indexTok = organizeOnly ? 0 : tok(read('index.md'));
   const routeTok = indexTok + nodes.reduce((a, s) => a + s.card, 0);
   const lastBoundary = facts.boundaries[facts.boundaries.length - 1] ?? { preTokens: 0 };
   const shareCap = Math.floor(lastBoundary.preTokens * ROUTE_SHARE_CAP);
@@ -674,7 +688,7 @@ export function readView(storeDir) {
     chapters: chapterLayer.chapters,
     tail,
     notes: human.notes,
-    brief: sessionBrief({ segs: segs.length, boundaries: facts.boundaries.length }, tasks, nodes, frames),
+    brief: organizeOnly ? null : sessionBrief({ segs: segs.length, boundaries: facts.boundaries.length }, tasks, nodes, frames),
     meta: {
       session: ledger.sessionId, sourceFile: ledger.sourceFile, runner: ledger.runner,
       cwd: ledger.cwd || '',

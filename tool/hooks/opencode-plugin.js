@@ -4,10 +4,13 @@
 // 旧的「命名导出返回 hook 字典」形状在 2.x 里**不会被激活**（真机探针实测：只有 module-eval，没有 setup）。
 // 本插件只做转发，判据/去重/闸门全在 hooks/opencode.mjs：
 //   ctx.session.hook('compaction')  → brief 推进压缩请求的系统提示（拿不到账本就一个字不注）
-//   session.execution.succeeded     → closeout 判定；有新素材就开一个后台会话去写账（哨兵防递归）
+//   定时器（setup 里）             → 主动把前台补账队列的 brief 取走，注入**常驻补账会话**；
+//                                     不用用户先发一条消息把 brief 带进来（2026-12-03 用户定）
+//   session.execution.succeeded     → 队列偶有漏网则补注入；队列空则收口（落 idle + B1 复查）；
+//                                     再查后台模型策略派自身 closeout
 // 注意：session.idle 是 TUI 事件，插件订阅的是服务端公共事件流，收不到它。
 import { Plugin } from '@opencode/plugin';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -19,6 +22,8 @@ const NODE = (globalThis.process && globalThis.process.env && globalThis.process
 const TOOL_ROOT = path.posix.dirname(path.posix.dirname(MAIN.replace(/\\/g, '/')));
 const CLAIM_DIR = `${TOOL_ROOT}/out/state/opencode-dispatch`;
 const DISPATCH_GAP_MS = 10 * 60 * 1000;
+// 常驻补账轮询：每 15 秒看一次队列。取单是 rename 原子的，多个插件实例同时抢也只有一份注入。
+const BK_POLL_MS = Math.max(2000, Number(process.env.CONVLEDGER_BK_POLL_MS) || 15000);
 
 function call(args, entry = CLI) {
   return new Promise((resolve) => {
@@ -58,21 +63,33 @@ function claimDispatch(sid) {
   }
 }
 
-/** 已登记的 OpenCode 后台工作会话（封顶一段；没有才新建）。 */
-async function opencodeWorker() {
+/** 常驻补账会话：只在第一次（还没登记时）建一段，多实例抢一个落盘锁，
+ *  抢到的创建并 pin，其余实例下一轮 get 到同一个 id 直接用。 */
+function claimResident() {
   try {
-    const raw = await call(['internal', '--json'], MAIN);
-    const j = JSON.parse(raw || '{}');
-    return (j.workers && j.workers.opencode) || null;
-  } catch { return null; }
+    fs.mkdirSync(CLAIM_DIR, { recursive: true });
+    const f = `${CLAIM_DIR}/bk-resident.lock`;
+    const fd = fs.openSync(f, 'wx');
+    fs.writeSync(fd, new Date().toISOString());
+    fs.closeSync(fd);
+    return true;
+  } catch (e) {
+    if (e && e.code === 'EEXIST') return false;
+    return true;   // 锁写不了就让它试，失败再清
+  }
 }
 
-/** 新建的会话没有模型/代理就跑不动：从源会话抄过来。 */
-function modelOf(info) {
-  let m = info && info.model;
-  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return null; } }
-  if (m && m.id && m.providerID) return { providerID: m.providerID, id: m.id };
-  return null;
+/** 后台只走 ConvLedger 自己的免费/低价模型，不复制源会话的昂贵模型。 */
+function startBackend(sid) {
+  try {
+    const child = spawn(NODE, [MAIN, 'closeout', '--session', sid, '--host', 'opencode'],
+      { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', (e) => trace({ event: 'opencode.closeout', session: sid, action: 'spawn-failed', error: String(e?.message ?? e) }));
+    child.unref();
+    trace({ event: 'opencode.closeout', session: sid, action: 'dispatch-backend' });
+  } catch (e) {
+    trace({ event: 'opencode.closeout', session: sid, action: 'spawn-failed', error: String(e?.message ?? e) });
+  }
 }
 
 const definition = {
@@ -90,10 +107,92 @@ const definition = {
       trace({ event: 'opencode.setup', action: 'compaction-register-failed', error: String(e?.message ?? e).split('\n')[0] });
     }
 
-    // 2) 一轮结束：有未分析素材时，开一个后台会话写账，不占用当前对话。
-    //    后台会话第一条消息带 [convledger-internal] 哨兵，CLI 侧与登记表都会跳过它，避免自我增殖。
+    // 2) 一轮结束：有合格后台模型时，派 ConvLedger 自身循环写账，不占用当前对话。
+    try {
+      await ctx.tool.hook('execute.after', async (event) => {
+        const meta = event?.result?.metadata || {};
+        const exit = Number(meta.exit);
+        const failed = event?.status === 'error' || (Number.isFinite(exit) && exit !== 0);
+        if (!failed) return;
+        const tool = String(event?.tool || 'tool');
+        const input = event?.input || {};
+        const command = String(input.command || input.cmd || '').slice(0, 300);
+        const text = String(event?.error?.message
+          || (event?.result?.output && typeof event.result.output === 'object' ? JSON.stringify(event.result.output) : event?.result?.output)
+          || event?.result?.content || `exit ${Number.isFinite(exit) ? exit : '?'}`).slice(0, 512);
+        const entry = {
+          session: event?.sessionID || null,
+          host: 'opencode',
+          tool, command,
+          category: 'tool_error',
+          headline: `opencode · ${tool}${command ? ' · ' + command : ''}：exit ${Number.isFinite(exit) ? exit : '?'}`,
+          excerpt: text,
+        };
+        await new Promise((resolve) => {
+          try {
+            const cwd = ctx.location?.directory || process.cwd();
+            const child = spawn(NODE, [MAIN, 'mistake', '--record', '-', '--json'], { cwd, windowsHide: true });
+            let out = '', err = '';
+            child.stdout.on('data', (d) => { out += d; });
+            child.stderr.on('data', (d) => { err += d; });
+            child.on('close', (code) => { trace({ event: 'opencode.tool', action: 'capture', tool, exit, cwd, code }); resolve(); });
+            child.on('error', (e) => { trace({ event: 'opencode.tool', action: 'capture-error', tool, exit, cwd, error: String(e?.message ?? e) }); resolve(); });
+            child.stdin.end(JSON.stringify({ entries: [entry] }));
+          } catch (e) { trace({ event: 'opencode.tool', action: 'spawn-failed', error: String(e?.message ?? e) }); resolve(); }
+        });
+      });
+    } catch (e) {
+      trace({ event: 'opencode.setup', action: 'tool-hook-register-failed', error: String(e?.message ?? e).split('\n')[0] });
+    }
     const inFlight = new Set();   // 同一实例内防并发；跨实例去重交给 claimDispatch 的落盘分桶
     const controller = new AbortController();
+
+    // 常驻补账：不靠用户先发消息触发 execution.succeeded，插件自己定时把队列里的 brief
+    // 注入常驻会话。取单走 pump（rename 原子），多实例/事件路径撞上也不会注入两次。
+    // 会话是 OpenCode 自己的，用 OpenCode 自己的登录态和 Zen 额度——不是 headless 代跑。
+    const pollBookkeeper = async () => {
+      if (controller.signal.aborted) return;
+      let worker = await call(['bookkeeper-worker', 'get']);
+      if (!worker) {
+        // 还没有常驻会话：建一段专用的，pin 住，之后一直复用
+        if (!claimResident()) return;
+        try {
+          let s;
+          try { s = await ctx.session.create({ title: 'ConvLedger · 前台补账', location: { directory: ctx.location.directory } }); }
+          catch { s = await ctx.session.create({ title: 'ConvLedger · 前台补账' }); }
+          worker = s && (s.id || s.sessionID);
+          if (worker) {
+            await call(['bookkeeper-worker', 'pin', '--session', worker]);
+            trace({ event: 'opencode.bookkeeper', session: worker, action: 'resident-create' });
+          }
+        } catch (e) {
+          trace({ event: 'opencode.bookkeeper', action: 'resident-create-failed', error: String(e?.message ?? e).split('\n')[0] });
+          return;
+        }
+        if (!worker) return;
+      }
+      // 会话被用户删了：清掉登记，下轮重建，别一直对着不存在的 id 注入
+      try { await ctx.session.get({ sessionID: worker }); }
+      catch {
+        await call(['bookkeeper-worker', 'clear']);
+        trace({ event: 'opencode.bookkeeper', session: worker, action: 'resident-gone' });
+        return;
+      }
+      const bk = await call(['pump', '--session', worker]);
+      if (!bk) return;
+      try {
+        await ctx.session.prompt({ sessionID: worker, text: bk, delivery: 'queue' });
+        trace({ event: 'opencode.bookkeeper', session: worker, action: 'resident-inject', chars: bk.length });
+      } catch (e) {
+        trace({ event: 'opencode.bookkeeper', session: worker, action: 'resident-inject-failed', error: String(e?.message ?? e).split('\n')[0] });
+        await call(['bookkeeper-abort', '--session', worker]);
+      }
+    };
+    const bkTimer = setInterval(() => { void pollBookkeeper().catch((e) => {
+      trace({ event: 'opencode.bookkeeper', action: 'poll-failed', error: String(e?.message ?? e).split('\n')[0] });
+    }); }, BK_POLL_MS);
+    void pollBookkeeper();   // 启动即轮询一次，不等 15 秒
+
     void (async () => {
       try {
         const types = ['session.execution.succeeded', 'session.execution.interrupted'];
@@ -102,49 +201,34 @@ const definition = {
           if (!sid || inFlight.has(sid)) continue;
           inFlight.add(sid);
           try {
-            let text = await call(['closeout', '--session', sid]);
-            if (!text) {
-              // closeout 在「素材都分析完」时会直接 skip。可综述/阶段/记忆归纳的欠项还在，
-              // 这家的欠项就永远补不上——退一步问 outstanding，有欠项就派一段补账会话。
-              // 只有确实有欠项才派，否则每一轮都会空开一次。
-              const od = await call(['outstanding', '--session', sid]);
-              if (od && /块综述缺|支线题名缺|尾段第|项目记忆该归纳|用户画像该更新|待办请求/.test(od)) {
-                text = '[convledger-internal] 本会话素材已分析完，但还有欠项。按下面逐条补齐，'
-                  + '过闸门才落盘；没有可写的就如实标 no-change，不要编。\n' + od;
-                trace({ event: 'opencode.closeout', session: sid, action: 'dispatch-by-outstanding' });
+            // 前台补账：把源会话投进队列的 brief 注入**当前这段可见会话**，用 OpenCode Zen
+            // 自己的登录态/额度执行。绝不 opencode run 代跑——那是中转代理，会触发风控。
+            const bk = await call(['bookkeeper', '--session', sid]);
+            if (bk) {
+              try {
+                await ctx.session.prompt({ sessionID: sid, text: bk, delivery: 'queue' });
+                trace({ event: 'opencode.bookkeeper', session: sid, action: 'front-inject', chars: bk.length });
+              } catch (e) {
+                trace({ event: 'opencode.bookkeeper', session: sid, action: 'inject-failed', error: String(e?.message ?? e).split('\n')[0] });
               }
+            } else {
+              // 队列已空：这段会话若正是接单的补账工，收口（idle + B1 复查）。
+              // 没有这一步，补账做完了状态还挂在 running，面板假「正在补」、新欠项被挡。
+              await call(['bookkeeper-finish', '--session', sid]);
             }
-            if (!text) continue;
-            // 两条派活路径统一在这里节流：以前只在 closeout 空文本那条分支判 Map，
-            // 有新素材时每轮都派，且多个插件实例各派一次。
+            const raw = await call(['model-policy', '--json'], MAIN);
+            let policy = null;
+            try { policy = JSON.parse(raw || 'null'); } catch { /* 读不到就按不可用处理 */ }
+            if (!policy || !policy.canRun) {
+              trace({ event: 'opencode.closeout', session: sid, action: 'skip-no-cheap-model', reason: policy?.reason || '模型策略不可读' });
+              continue;
+            }
             if (!claimDispatch(sid)) {
               trace({ event: 'opencode.closeout', session: sid, action: 'throttled' });
               continue;
             }
-            // 先复用已登记的工作会话；没有再新建（封顶一段，防越开越多）。
-            let bgId = await opencodeWorker();
-            if (bgId) {
-              try { await ctx.session.prompt({ sessionID: bgId, text }); }
-              catch { bgId = null; }   // 被归档/删掉了就重建
-            }
-            if (!bgId) {
-              let info = null;
-              try { info = await ctx.session.get({ sessionID: sid }); } catch { /* 拿不到目录就按插件位置建 */ }
-              const directory = (info && (info.directory || info.location?.directory)) || ctx.location?.directory;
-              let bg = null;
-              try { bg = await ctx.session.create(directory ? { directory } : {}); }
-              catch { bg = await ctx.session.create({}); }
-              bgId = bg && (bg.id || bg.sessionID);
-              if (!bgId) { trace({ event: 'opencode.closeout', session: sid, action: 'no-bg-session' }); continue; }
-              // 新会话默认没有模型/代理：跑不动会 step.failed（真机踩过），从源会话抄过来。
-              const model = modelOf(info);
-              if (model) { try { await ctx.session.switchModel({ sessionID: bgId, model }); } catch { /* 抄不到就在下一轮重试 */ } }
-              if (info && info.agent) { try { await ctx.session.switchAgent({ sessionID: bgId, agent: info.agent }); } catch { /* 同上 */ } }
-              await call(['internal', '--add', bgId], MAIN);
-              await call(['internal', '--set', bgId, '--host', 'opencode'], MAIN);
-              await ctx.session.prompt({ sessionID: bgId, text });
-            }
-            trace({ event: 'opencode.closeout', session: sid, action: 'dispatch-bg', background: bgId });
+            startBackend(sid);
+
           } catch (e) {
             trace({ event: 'opencode.closeout', session: sid, action: 'dispatch-failed', error: String(e?.message ?? e).split('\n')[0] });
           } finally {
@@ -157,7 +241,7 @@ const definition = {
     })();
 
     trace({ event: 'opencode.plugin', action: 'ready' });
-    return () => controller.abort();
+    return () => { clearInterval(bkTimer); controller.abort(); };
   },
 };
 

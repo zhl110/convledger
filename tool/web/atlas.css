@@ -4,11 +4,11 @@
    连线画在卡上层（#wires 的 z 序高于 .p），只走列间/行间空带与左右走廊，端点钉在边框上。
    颜色只有两套变量；所有文字仍然由 atlas.js 用 textContent 写入。 */
 :root {
-  --cw: 300px;
-  --ch-near: 268px;
-  --ch-mid: 248px;
+  --cw: 360px;
+  --ch-near: 490px;
+  --ch-mid: 420px;
   --ch-far: 122px;
-  --ch-glyph: 96px;
+  --ch-glyph: 130px;
   /* 阶段标签字号：四个数与 atlas.js 的 PH_T 逐字节相等（selftest 钉）。 */
   --pf-near: 20px;
   --pf-mid: 24px;
@@ -29,8 +29,8 @@ body[data-theme="dark"] {
   --fg2: #a9b7ca;
   --muted: #6d7d93;
   --hover: rgba(122, 167, 255, .10);
-  --accent: #7aa7ff;
-  --bad: #ff8f7a;
+  --accent: #eaeaea;
+  --bad: #ff7a80;
   --q: #e0b45f;
   --ok: #5bd6b0;
   --lv0: #7b8496;
@@ -44,33 +44,34 @@ body[data-theme="dark"] {
   --stage-a: #0a111c;
   --stage-b: #070a10;
 }
+/* 与看板同一套库内色板（color-palette-minimal-tech-001 / ui-invoice-001），只换表面 token，布局不动。 */
 body[data-theme="light"] {
-  --bg: #eef2f7;
-  --bg2: #e6ecf4;
+  --bg: #eaeaea;
+  --bg2: #dedede;
   --card: #ffffff;
-  --card2: #f7f9fc;
-  --panel: rgba(255, 255, 255, .88);
-  --panel2: rgba(255, 255, 255, .97);
-  --line: rgba(22, 40, 70, .12);
-  --line2: rgba(22, 40, 70, .28);
-  --fg: #152033;
-  --fg2: #445468;
-  --muted: #7a8798;
-  --hover: rgba(40, 100, 220, .07);
-  --accent: #2f6feb;
-  --bad: #c4472f;
-  --q: #9a6a10;
-  --ok: #0b8a6e;
-  --lv0: #8d97a8;
-  --lv1: #2f6feb;
-  --lv2: #0f9e83;
-  --lv3: #a9740c;
-  --code: #f1f4f9;
-  --dot: rgba(30, 60, 110, .14);
-  --shadow: 0 1px 2px rgba(20, 35, 60, .06), 0 10px 24px rgba(20, 35, 60, .08);
-  --shadow2: 0 24px 60px rgba(20, 35, 60, .20);
-  --stage-a: #f5f8fc;
-  --stage-b: #e7edf5;
+  --card2: #f5f5f5;
+  --panel: rgba(255, 255, 255, .92);
+  --panel2: rgba(255, 255, 255, .98);
+  --line: rgba(17, 17, 17, .10);
+  --line2: rgba(17, 17, 17, .26);
+  --fg: #111111;
+  --fg2: #3c3c3c;
+  --muted: #666666;
+  --hover: rgba(17, 17, 17, .06);
+  --accent: #111111;
+  --bad: #d53740;
+  --q: #9a5b00;
+  --ok: #0f6b4f;
+  --lv0: #8d8d8d;
+  --lv1: #111111;
+  --lv2: #0f6b4f;
+  --lv3: #c77a00;
+  --code: #f5f5f5;
+  --dot: rgba(17, 17, 17, .12);
+  --shadow: 0 8px 22px -14px rgba(0, 0, 0, .2);
+  --shadow2: 0 24px 60px rgba(0, 0, 0, .24);
+  --stage-a: #f5f5f5;
+  --stage-b: #e4e4e4;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -79,8 +80,8 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  /* 中文优先微软雅黑 UI（Windows 上小字号更实），macOS 自然落到苹方；拉丁仍用 Segoe UI。 */
-  font: 13px/1.45 -apple-system, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  /* 与看板同源：Allo 承接拉丁/数字，中文由微软雅黑承接，正文 ≥500 */
+  font: 500 13px/1.5 "Allo UI", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   color: var(--fg);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
@@ -160,10 +161,14 @@ header {
 .find input::placeholder { color: var(--muted); }
 .find input::-webkit-search-cancel-button { filter: grayscale(1); opacity: .6; }
 #findn { min-width: 30px; text-align: right; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-header .live { grid-area: live; justify-self: end; display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+header .live { grid-area: live; justify-self: end; display: inline-flex; align-items: baseline; gap: 6px; max-width: min(460px, 38vw); min-width: 0; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+header .live.bad { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.4; text-align: right; }
+header.read-failed .meters { visibility: hidden; }
 header .live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
 header .live.ok::before { background: var(--ok); }
 header .live.bad::before { background: var(--bad); }
+header .live.bad { color: var(--bad); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+header .live.bad:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
 /* 后台重算时，同步点变成转圈：纯 CSS，不吃点击，前台交互不停（PRD-refresh）。 */
 header .live.refreshing { color: var(--fg2); }
 header .live.refreshing::before {
@@ -485,7 +490,7 @@ body[data-theme="dark"] #stage::after {
 .chtext {
   margin: 6px 0 0; padding: 8px; max-height: 220px; overflow: auto;
   border: 1px solid var(--line2); border-radius: 8px;
-  background: var(--panel2); font: 12px/1.5 ui-monospace, Consolas, monospace;
+  background: var(--panel2); font: 600 12px/1.5 ui-monospace, Consolas, monospace;
   white-space: pre-wrap; word-break: break-word; user-select: text;
 }
 
@@ -631,7 +636,7 @@ body[data-theme="dark"] #stage::after {
 #world[data-tier="far"] .tn, #world[data-tier="far"] .tm { display: none; }
 #world[data-tier="far"] .tf { display: flex; flex-direction: column; justify-content: center; gap: 5px; flex: 1; }
 #world[data-tier="glyph"] .p { height: var(--ch-glyph); }
-#world[data-tier="glyph"] .tn, #world[data-tier="glyph"] .tm, #world[data-tier="glyph"] .fwhat { display: none; }
+#world[data-tier="glyph"] .tn, #world[data-tier="glyph"] .tm { display: none; }
 #world[data-tier="glyph"] .tf { display: flex; flex-direction: column; justify-content: center; gap: 0; flex: 1; }
 #world[data-tier="glyph"] .pin { padding: 8px 10px; }
 #world[data-tier="glyph"] .fstep b { font-size: 52px; }
@@ -670,12 +675,13 @@ body[data-theme="dark"] #stage::after {
 /* 中景那一行 24px：z=0.56（"适应"落点）折成 13.5 屏幕px，和普通正文一样大。
    一行 11 格、两行 22 格，但中文标点禁则会顶掉行首一个字（atlas-probe 实测 22 格多出第三行），
    所以 BLOCK_GIST_W 取 20＝每行留一格余量——多一个字都会被 line-clamp 静默裁掉。 */
-.mtitle { font-size: 24px; line-height: 1.25; color: var(--fg); margin-top: 3px; min-height: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-/* 出处一行：说清这 22 格是从哪一段的原话截的，回读链在卡面上就没断 */
-.msrc { flex: none; font-size: 14px; line-height: 1.2; color: var(--muted); margin-top: 3px; }
-.msolved { font-size: 19px; line-height: 1.3; color: var(--fg2); margin-top: 3px; min-height: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.mmeta { flex: none; margin-top: auto; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 16px; }
-.mmeta .chip, .mmeta .lvpill { font-size: 16px; height: 22px; }
+/* 中景原话行：字号收小、行数放宽到三行，让「你说的话」基本读完整（目标图的可取之处） */
+.mtitle { font-size: 20px; line-height: 1.25; font-weight: 600; color: var(--fg); margin-top: 3px; min-height: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+/* 出处一行：原话摘录也要标段号，回读链在卡面上就没断 */
+.msrc { flex: none; font-size: 13px; font-weight: 500; line-height: 1.2; color: var(--muted); margin-top: 3px; }
+.msolved { font-size: 17px; font-weight: 500; line-height: 1.3; color: var(--fg2); margin-top: 3px; min-height: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.mmeta { flex: none; margin-top: 6px; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 15px; }
+.mmeta .chip, .mmeta .lvpill { font-size: 15px; height: 20px; }
 /* 跨块关系那一格：只写 border-style 会让 border-width 落在初值 medium（＝3px 虚线），
    16px 的字被三条粗虚线糊住——atlas-probe 的 2× 裁图里它就是那行"重影"。给回 1px。 */
 .chip.link { color: var(--accent); background: transparent; border: 1px dashed var(--accent); }
@@ -756,11 +762,11 @@ body[data-theme="dark"] #stage::after {
 
 #legend {
   position: absolute; left: 14px; right: 214px; bottom: 14px; z-index: 70;
-  display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 4px 8px; border-radius: 8px;
   background: var(--panel); border: 1px solid var(--line);
   color: var(--muted); font-size: 10.5px;
-  white-space: nowrap; overflow: hidden;
+  white-space: nowrap; overflow: visible;
   backdrop-filter: blur(10px);
 }
 #legend .sw { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; vertical-align: 1px; }
@@ -875,6 +881,23 @@ body[data-theme="light"] #mmvp { border-color: rgba(20, 40, 80, .55); background
 }
 .iclaim b { color: var(--lv3); margin-right: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; }
 .imuted { font-size: 11.5px; line-height: 1.6; color: var(--muted); padding: 4px 0; }
+/* 块详情里的逐段清单：一块常含多段，列表只替块做展开，不另起一套计数 */
+.isegs { display: flex; flex-direction: column; gap: 5px; margin: 2px 0 10px; }
+.isegrow {
+  display: flex; gap: 8px; align-items: flex-start;
+  padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--hover);
+}
+.isegid {
+  flex: none; padding: 2px 6px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--line); background: transparent; color: var(--lv3);
+  font: 600 10.5px/1.5 ui-monospace, Consolas, monospace;
+}
+.isegid:hover { border-color: var(--lv3); }
+.isegtxt { min-width: 0; }
+.isegline { font-size: 12px; line-height: 1.5; color: var(--fg2); overflow-wrap: anywhere; }
+.isegmeta { margin-top: 2px; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+.isegrow.compact { padding: 5px 9px; border-style: dashed; font-size: 10.5px; color: var(--muted); }
 .ihint { font-size: 11px; line-height: 1.55; color: var(--muted); margin-bottom: 7px; }
 .icmdrow { display: flex; gap: 6px; align-items: center; }
 .icmd {
@@ -1113,6 +1136,100 @@ body[data-theme="light"] {
 
 /* 标签：回到基础 .chip/.lvpill 的小圆角中性底——语义色只留在文字与圆点，不再铺彩色胶囊。 */
 
+/* ---- 近景卡 v2：多层柔和阴影代替硬边框（term-shadow-border-001）
+       + 按压微倾斜回弹（motion-ui-press-tilt-001，只取 transform 两相） ---- */
+.p {
+  border-color: transparent;
+  border-radius: 20px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 20px 42px -22px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,255,255,.55);
+  transition: transform .18s var(--ease, cubic-bezier(.2,.8,.2,1)), box-shadow .18s var(--ease, cubic-bezier(.2,.8,.2,1));
+}
+.p:hover { transform: translateY(-2px); box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 26px 50px -22px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.55); }
+.p:active { transform: scale(.985) translateY(1px); transition-duration: .11s; }
+.p.tn .ptitle { -webkit-line-clamp: 4; min-height: 74px; font-size: 13px; line-height: 1.4; font-weight: 600; }
+.p.tn .psolved { display: none; }
+.p.tn .pmeta { height: auto; min-height: 40px; }
+.pbelong, .pprove, .pevidence {
+  flex: none; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 3px; min-width: 0;
+}
+.pk { color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: .04em; }
+.pv { color: var(--fg2); font-size: 11.5px; font-weight: 600; line-height: 1.4; word-break: break-word; }
+.pprove .pv { color: var(--fg2); font-weight: 500; }
+.pevidence .pv { color: var(--accent); }
+.pprogress { flex: none; display: flex; gap: 4px; margin-top: 8px; }
+.pprogress i { height: 4px; flex: 1; border-radius: 2px; background: var(--line2); }
+.pprogress i.on { background: var(--ok); }
+.pprogress i.mid { background: var(--q); }
+.mflag { margin-top: 0; }
+.mprogress { margin-top: 8px; }
+/* 中景对齐：标题预留三行原话，解决行两行，chip 行两行不裁切，进度条位置一致 */
+.tm .mtitle { min-height: 74px; }
+.tm .msolved { min-height: 46px; }
+#world[data-tier="mid"] .p .mmeta { height: auto; min-height: 48px; overflow: visible; align-content: flex-start; }
+#world[data-tier="mid"] .p .pmeta { height: auto; min-height: 40px; }
+.p.tn .claims { height: 36px; margin-top: 6px; padding-top: 6px; }
+.pbelong, .pprove, .pevidence { margin-top: 5px; padding-top: 5px; }
+
+/* 块内逐段「做了什么」（目标图的可取之处）：段号 + 账本派生标题 + 工具/产物计数。
+   数据全部来自账本，多出来的段在右栏全列；不撑破盒高，行内超长只省略标题。 */
+.psegs {
+  flex: none; margin-top: 6px; padding-top: 6px;
+  border-top: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 3px; overflow: hidden;
+}
+.pseg { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11px; font-weight: 500; line-height: 1.35; color: var(--fg2); }
+.psegid { flex: none; font-size: 10px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+.psegtext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psegmeta { flex: none; font-size: 10px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.psegmore { font-size: 10px; font-weight: 500; color: var(--muted); }
+#world[data-tier="mid"] .tm .psegs .pseg { font-size: 15px; line-height: 1.3; }
+#world[data-tier="mid"] .tm .psegs .psegid,
+#world[data-tier="mid"] .tm .psegs .psegmeta,
+#world[data-tier="mid"] .tm .psegs .psegmore { font-size: 14px; }
+.pfootmeta { margin-left: auto; color: var(--muted); font-size: 10px; }
+
+/* 三档共用：深色步号徽标 + meta + 绿色状态灯（对齐用户给的大中小目标图） */
+.cardhead { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.stepbadge {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--fg); color: var(--bg); border-radius: 7px;
+  font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.stepbadge i { font-style: normal; opacity: .72; margin-left: 4px; }
+/* .fstep b / i 的老规则比 .stepbadge 更具体，会把字写回背景色；这里显式压回来。 */
+.p .fstep.stepbadge b, .p .fstep.stepbadge i { color: var(--bg); }
+.cardmeta { color: var(--muted); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cardled { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(15,107,79,.14); }
+.cardfoot { flex: none; margin-top: auto; padding-top: 8px; color: var(--muted); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#world[data-tier="far"] .tf .stepbadge { font-size: 36px; padding: 4px 10px; border-radius: 10px; }
+#world[data-tier="far"] .tf .fstep b { font-size: 36px; }
+#world[data-tier="far"] .tf .fstep i { display: none; }
+#world[data-tier="far"] .tf .cardmeta { font-size: 24px; }
+#world[data-tier="far"] .tf .cardled { width: 12px; height: 12px; }
+#world[data-tier="far"] .tf .cardfoot { font-size: 22px; }
+#world[data-tier="mid"] .tm .stepbadge { font-size: 26px; padding: 3px 9px; }
+#world[data-tier="mid"] .tm .mstep { color: var(--bg); }
+#world[data-tier="mid"] .tm .cardmeta { font-size: 18px; }
+#world[data-tier="mid"] .tm .cardled { width: 10px; height: 10px; }
+#world[data-tier="mid"] .tm .cardfoot { font-size: 16px; }
+.tn .stepbadge { font-size: 12px; padding: 2px 7px; min-width: 26px; height: 20px; }
+.tn .cardmeta { font-size: 11px; }
+.tn .cardled { width: 8px; height: 8px; }
+/* 最小档也保留远景小卡：深色徽标 + meta + 绿点 + 一行题 + 段支 */
+#world[data-tier="glyph"] .p::before { display: none; }
+#world[data-tier="glyph"] .tf { justify-content: flex-start; gap: 6px; }
+#world[data-tier="glyph"] .tf .stepbadge { font-size: 32px; padding: 4px 8px; border-radius: 10px; }
+#world[data-tier="glyph"] .tf .fstep b { font-size: 32px; }
+#world[data-tier="glyph"] .tf .fstep i { display: inline; font-size: 32px; margin-left: 3px; }
+#world[data-tier="glyph"] .tf .cardmeta { display: block; font-size: 32px; }
+#world[data-tier="glyph"] .tf .cardled { display: block; width: 14px; height: 14px; }
+#world[data-tier="glyph"] .tf .fwhat { display: -webkit-box; -webkit-line-clamp: 1; font-size: 40px; line-height: 1.1; margin-top: 4px; }
+#world[data-tier="glyph"] .tf .cardfoot { display: block; font-size: 28px; padding-top: 4px; }
+@media (prefers-reduced-motion: reduce) {
+  .p, .p:hover, .p:active { transform: none; transition: none; }
+}
+
 /* 阶段牌：纸面标签＋编号；尾段用橙色虚线（待写语义，保留） */
 .phl {
   border-color: var(--line2);
@@ -1155,3 +1272,6 @@ body.embed #libsplit { display: none; }
 @media (max-width: 720px) {
   body.embed .acts > button { padding: 0 7px; }
 }
+
+/* 错题本：会话行里的红色计数 chip */
+.librow .chip.mdot { color: var(--bad); border-color: rgba(201,59,59,.4); background: rgba(201,59,59,.06); }

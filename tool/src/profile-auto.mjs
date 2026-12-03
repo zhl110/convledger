@@ -28,11 +28,11 @@ export function memoryDue(root, projectKey) {
   const userNew = sessions.filter((s) => !lastUser || (Date.parse(s.lastWriteAt) || 0) > lastUser);
 
   // 项目成员＝同步状态里已分析过的会话（checkpoints 用完整 id）。没同步过就没有成员，也就无从归纳。
-  const projDir = path.join(outRoot, 'projects', projectKey);
-  const st = readJson(path.join(projDir, 'progress-state.json')) ?? {};
+  const projDir = projectKey ? path.join(outRoot, 'projects', projectKey) : null;
+  const st = projDir ? (readJson(path.join(projDir, 'progress-state.json')) ?? {}) : {};
   const members = new Set(Object.keys(st.checkpoints || {}));
   const inProject = sessions.filter((s) => members.has(s.id));
-  const lastProj = latestAt(readJson(path.join(projDir, 'memories.json')));
+  const lastProj = latestAt(projDir ? readJson(path.join(projDir, 'memories.json')) : null);
   const projNew = inProject.filter((s) => !lastProj || (Date.parse(s.lastWriteAt) || 0) > lastProj);
   let lessons = 0;
   for (const s of projNew) {
@@ -81,17 +81,16 @@ function lastWriteOf(dir, ledger) {
 // 进程内 5 秒缓存：outstanding 被画布轮询、每条命令、每次 hook 反复调用，而一次扫描要读
 // 几千个 ledger.json 再 stat 源。5 秒内的重复调用共用同一份结果——判定看的是「增量够没够」，
 // 慢 5 秒不影响任何结论。
-let SESS_CACHE = { at: 0, root: null, stamp: 0, rows: null };
+let SESS_CACHE = { at: 0, root: null, sig: '', rows: null };
 
 function builtSessions(root) {
   const now = Date.now();
-  // 命中条件除时间外还要看 store 目录本身的 mtime：新增/删除会话会改它，
-  // 只按时间缓存会让「刚建了一段会话」在 5 秒内看不见（测试与真机都踩）。
-  let stamp = 0;
-  try { stamp = fs.statSync(root).mtimeMs; } catch { stamp = 0; }
-  if (SESS_CACHE.rows && SESS_CACHE.root === root && SESS_CACHE.stamp === stamp && now - SESS_CACHE.at < 5000) return SESS_CACHE.rows;
+  // 失效看目录项而不是目录 mtime：Windows 上新建子目录经常不改父目录的 mtime（实测约八成不改），
+  // 只按 mtime 命中会把「刚建好的一段会话」挡住 5 秒。读一次目录名远比逐本读 ledger 便宜。
   let dirents = [];
   try { dirents = fs.readdirSync(root, { withFileTypes: true }); } catch { return []; }
+  const sig = dirents.map((d) => d.name).join('\u0000');
+  if (SESS_CACHE.rows && SESS_CACHE.root === root && SESS_CACHE.sig === sig && now - SESS_CACHE.at < 5000) return SESS_CACHE.rows;
   const out = [];
   for (const d of dirents) {
     if (!d.isDirectory()) continue;
@@ -101,7 +100,7 @@ function builtSessions(root) {
     const lastWriteAt = lastWriteOf(dir, ledger);
     if (lastWriteAt) out.push({ id: ledger.sessionId, lastWriteAt, sourceFile: ledger.sourceFile || null });
   }
-  SESS_CACHE = { at: now, root, stamp, rows: out };
+  SESS_CACHE = { at: now, root, sig, rows: out };
   return out;
 }
 

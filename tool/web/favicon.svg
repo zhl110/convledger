@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="convledger">
+  <title>convledger · 账本锚点</title>
+  <rect width="256" height="256" rx="56" fill="#111111"/>
+  <path d="M52 64 Q52 48 68 48 H188 Q204 48 204 64 V180 Q204 196 188 196 H124 L98 218 V196 H68 Q52 196 52 180 Z" fill="#F5F5F5"/>
+  <path d="M76 68 V176" fill="none" stroke="#111111" stroke-width="8" stroke-linecap="round" opacity=".18"/>
+  <path d="M94 164 L150 108 L198 140" fill="none" stroke="#111111" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="94" cy="164" r="11" fill="#111111"/>
+  <circle cx="150" cy="108" r="11" fill="#111111"/>
+  <circle cx="198" cy="140" r="13" fill="#D53740"/>
+  <path d="M198 153 V178 M186 174 Q198 190 210 174" fill="none" stroke="#D53740" stroke-width="10" stroke-linecap="round"/>
+</svg>

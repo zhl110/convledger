@@ -8,7 +8,7 @@
 //   requests.jsonl one JSON per line: { id, at, part, from, text, done, doneAt? }
 //
 // Why a file and not the chat: the map is a localhost page; it cannot post into the
-// host's chat input. Channel A (tool/PRD-parts.md §六) is "write it down here, then
+// host's chat input. Channel A  is "write it down here, then
 // the human says one sentence in the host" — so the write has to outlive the page.
 import fs from 'node:fs';
 import path from 'node:path';

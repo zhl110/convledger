@@ -5,11 +5,13 @@ import fs from 'node:fs';
 import { projectsOf } from './projects.mjs';
 import { readView } from './view.mjs';
 
-export function projectLive(root, key, state, { now = Date.now() } = {}) {
-  let project = null;
-  try { project = projectsOf(root, { now, withSteps: false }).projects.find((p) => p.key === key) ?? null; }
-  catch { project = null; }
-  const members = project?.members ?? [];
+export function projectLive(root, key, state, { now = Date.now(), project = null } = {}) {
+  let resolved = project;
+  if (!resolved) {
+    try { resolved = projectsOf(root, { now, withSteps: false }).projects.find((p) => p.key === key) ?? null; }
+    catch { resolved = null; }
+  }
+  const members = resolved?.members ?? [];
   if (!members.length) return { ok: false, at: new Date(now).toISOString(), members: 0, liveCount: 0, session: null, step: null, pendingBytes: null };
 
   // 最新一段优先；有正在写的会话就先看它。

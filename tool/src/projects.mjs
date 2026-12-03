@@ -1,6 +1,6 @@
 // 项目层：把同一个工作目录下的会话归成一个项目。
 // 归组只认 normCwd 整串相等（与 current.mjs 的当前会话解析同一把尺），不做前缀/父子推断：
-// D:/work 与 D:/work/sub 是两个项目。没有 cwd 的账只进「未归组」，不塞给任何项目。
+// <workspace> 与 <workspace>/sub 是两个项目。没有 cwd 的账只进「未归组」，不塞给任何项目。
 // 零模型：每个数字都从账本现算，成员表每次重扫——账本删了不会在项目里留下残影。
 import fs from 'node:fs';
 import path from 'node:path';

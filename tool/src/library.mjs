@@ -18,10 +18,50 @@ export const DEFAULT_STORE = path.resolve(new URL('../out/store/', import.meta.u
 export const isDefaultStore = (root) => String(root).replace(/\\/g, '/') === DEFAULT_STORE;
 export const RUNNER_LABEL = { qoder: 'Qoder', 'claude-code': 'Claude Code', workbuddy: 'WorkBuddy', opencode: 'OpenCode' };
 const GROUP_ORDER = ['qoder', 'claude-code', 'workbuddy'];
-// 缓存上限必须大于一台机器上可能的会话数：200 上限撞上 237 个会话时，
-// 每次装填都把最早的挤出去，整理层等于每轮全量重算。
-const CACHE_MAX = 800;
-const CACHE = new Map();   // dir -> { key: 'mtime:size:overlay-mtime', st }
+// 静态整理度按文件签名缓存；内存不设上限，避免几千本账持续击穿缓存。
+const CACHE = new Map();   // dir -> { key, st }
+const DISK = { root: null, entries: new Map(), dirty: false };
+const STATS = new Map();
+const STATIC_FILES = ['ledger.json', 'facts.json', 'claims.json', 'index.md', 'summaries.json', 'phases.json', 'chapters.json', 'requests.jsonl', 'source.jsonl'];
+const cacheFile = (root) => path.join(path.resolve(root, '..'), 'state', 'library-cache.json');
+const statsOf = (root) => {
+  const key = path.resolve(root);
+  if (!STATS.has(key)) STATS.set(key, { memoryHits: 0, diskHits: 0, misses: 0, writes: 0 });
+  return STATS.get(key);
+};
+export function libraryCacheStats(root) {
+  return { entries: DISK.root === path.resolve(root) ? DISK.entries.size : 0, ...statsOf(root) };
+}
+function loadDisk(root) {
+  const key = path.resolve(root);
+  if (DISK.root === key) return;
+  DISK.root = key;
+  DISK.entries = new Map();
+  DISK.dirty = false;
+  const doc = readJson(cacheFile(root));
+  if (doc?.schema !== 1 || doc.root !== key || !doc.entries || typeof doc.entries !== 'object') return;
+  for (const [dir, e] of Object.entries(doc.entries)) {
+    if (e && typeof e.key === 'string' && e.st && e.st.id) DISK.entries.set(dir, e);
+  }
+}
+function flushDisk(root) {
+  loadDisk(root);
+  if (!DISK.dirty) return;
+  const file = cacheFile(root);
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify({ schema: 1, root: DISK.root, entries: Object.fromEntries(DISK.entries) }));
+    fs.renameSync(tmp, file);
+    DISK.dirty = false;
+    statsOf(root).writes++;
+  } catch { try { fs.rmSync(tmp, { force: true }); } catch { /* 缓存写不出不影响本次清单 */ } }
+}
+function signatureOf(dir) {
+  return STATIC_FILES.map((f) => {
+    try { const s = fs.statSync(path.join(dir, f)); return `${s.mtimeMs}:${s.size}`; } catch { return '0'; }
+  }).join('|');
+}
 
 const readJson = (file) => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
@@ -71,21 +111,26 @@ function titleOf(dir, cwd) {
   return { title: tail || '（未命名会话）', titleFrom: 'cwd' };
 }
 
-function staticOf(dir) {
-  const file = path.join(dir, 'ledger.json');
-  const st = fs.statSync(file);
-  // 缓存键要一起认模型层：只记 ledger 的 mtime 时，补完综述那一行不会变。
-  const key = `${st.mtimeMs}:${st.size}:${organizedAt(dir) ?? 0}`;
+function staticOf(dir, root) {
+  loadDisk(root);
+  const key = signatureOf(dir);
   const hit = CACHE.get(dir);
-  if (hit && hit.key === key) return hit.st;
+  if (hit && hit.key === key) { statsOf(root).memoryHits++; return hit.st; }
+  const disk = DISK.entries.get(dir);
+  if (disk && disk.key === key) {
+    CACHE.set(dir, disk);
+    statsOf(root).diskHits++;
+    return disk.st;
+  }
+  statsOf(root).misses++;
+  const file = path.join(dir, 'ledger.json');
   const l = readJson(file);
   if (!l || !l.sessionId) return null;
   const cwd = l.cwd ?? '';
   let organize;
   try {
-    // 欠项与整理度出自同一个函数：outstanding 说没有欠项，这里就不能说「没整理」。
-    // 不带 cwd＝不数项目级候选，那一栏属于项目页不属于这一行。
-    const o = outstandingFor({ storeRoot: path.dirname(dir), sessionId: l.sessionId, cwd: null });
+    // 列表只问这一本的整理度；全局记忆提醒属于项目页，不能为每本账再扫一遍全库。
+    const o = outstandingFor({ storeRoot: root, sessionId: l.sessionId, cwd: null, memory: false });
     const w = o.written;
     const touched = w.sums > 0 || w.phases > 0 || w.titles > 0 || w.verified > 0;
     organize = {
@@ -115,8 +160,10 @@ function staticOf(dir) {
     organize,
     built: true,
   };
-  CACHE.set(dir, { key, st: entry });
-  if (CACHE.size > CACHE_MAX) CACHE.delete(CACHE.keys().next().value);
+  const cached = { key, st: entry };
+  CACHE.set(dir, cached);
+  DISK.entries.set(dir, cached);
+  DISK.dirty = true;
   return entry;
 }
 
@@ -209,7 +256,7 @@ export function libraryOf(root, { current = null, now = Date.now(), liveMin = LI
   for (const dir of dirs) {
     if (!fs.existsSync(path.join(dir, 'ledger.json'))) continue;   // 还没建账
     try {
-      const st = staticOf(dir);
+      const st = staticOf(dir, root);
       if (!st) { skipped++; continue; }
       if (internalSet.has(st.id)) continue;   // 内部会话：隐藏
       // 宿主标题优先：桌面端左侧怎么叫，这里就怎么叫；没有才回落到账本派生标题。
@@ -250,6 +297,7 @@ export function libraryOf(root, { current = null, now = Date.now(), liveMin = LI
       sessions: list,
     };
   });
+  flushDisk(root);
   return {
     schema: 1,
     current,

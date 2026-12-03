@@ -11,7 +11,7 @@ import { normalizeRecords } from './project.mjs';
 import { CLAIM_SENTENCE_CAP, CLAIM_RESULT_CITABLE_CAP, CLAIM_THREAD_TAKEAWAYS, CLAIM_TOPIC_MAX, CLAIM_TAKEAWAY_MAX, REVISION_SHARE } from './cost.mjs';
 
 /** The cognitive moves. Five are standard; `rule` is the sixth added here
- *  (tool/PRD-parts.md §五 ①) because "有哪些规则要遵守" had no source: a rule the
+ *   because "有哪些规则要遵守" had no source: a rule the
  *  session actually stated is an increment like any other, so it cites the same
  *  numbered sentence and passes the same six checks — no separate, weaker gate. */
 export const MOVES = ['insight', 'ruleout', 'decision', 'pivot', 'open', 'rule'];
