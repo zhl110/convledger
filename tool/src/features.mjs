@@ -58,7 +58,7 @@ export const FEATURES = [
   // ── 账本 ──
   {
     id: 'ledger', title: '建账', group: '账本', view: 'board', entry: '/app?view=board',
-    doc: 'convledger help',
+    doc: 'tool/PRD-load.md',
     state: ({ root }) => {
       const { prefs, corrupt } = prefsState(root);
       if (corrupt) return { error: PREFS_ERROR };
@@ -68,7 +68,7 @@ export const FEATURES = [
   },
   {
     id: 'summaries', title: '块综述', group: '账本', view: 'board', entry: '/app?view=board',
-    doc: 'convledger help',
+    doc: 'tool/PRD-brief.md',
     state: ({ root }) => {
       const { prefs, corrupt } = prefsState(root);
       if (corrupt) return { error: PREFS_ERROR };
@@ -76,11 +76,11 @@ export const FEATURES = [
       return on(CADENCE_LABELS[m] || m);
     },
   },
-  { id: 'phases', title: '阶段', group: '账本', view: 'board', entry: '/app?view=board', doc: 'convledger help', module: 'tool/src/phases.mjs', state: () => on() },
-  { id: 'chapters', title: '章', group: '账本', view: 'board', entry: '/app?view=board', doc: 'convledger help', module: 'tool/src/chapters.mjs', state: () => on() },
+  { id: 'phases', title: '阶段', group: '账本', view: 'board', entry: '/app?view=board', doc: 'tool/PRD-phases.md', module: 'tool/src/phases.mjs', state: () => on() },
+  { id: 'chapters', title: '章', group: '账本', view: 'board', entry: '/app?view=board', doc: 'tool/PRD-chapters.md', module: 'tool/src/chapters.mjs', state: () => on() },
   {
     id: 'closeout', title: '收尾同步', group: '账本', view: 'board', entry: '/app?view=board',
-    doc: 'convledger help',
+    doc: 'tool/PRD-closeout-bg.md',
     state: ({ root }) => {
       const { prefs, corrupt } = prefsState(root);
       if (corrupt) return { error: PREFS_ERROR };
@@ -88,16 +88,16 @@ export const FEATURES = [
       return on(CLOSEOUT_LABELS[m] || m);
     },
   },
-  { id: 'export', title: '导出', group: '账本', view: 'board', entry: '/app?view=board', doc: 'convledger help', module: 'tool/src/export.mjs', state: () => on() },
+  { id: 'export', title: '导出', group: '账本', view: 'board', entry: '/app?view=board', doc: 'tool/PRD-export.md', module: 'tool/src/export.mjs', state: () => on() },
 
   // ── 项目 ──
-  { id: 'project-context', title: '项目上下文', group: '项目', view: 'work', entry: '/app?view=work', doc: 'convledger help', module: 'tool/src/project-context.mjs', state: () => on('CLI / MCP / 按需') },
+  { id: 'project-context', title: '项目上下文', group: '项目', view: 'work', entry: '/app?view=work', doc: 'tool/PRD-project-context.md', module: 'tool/src/project-context.mjs', state: () => on('CLI / MCP / 按需') },
 
   // ── 记忆 ──
-  { id: 'project-memory', title: '项目记忆', group: '记忆', view: 'board', entry: '/app?view=board', doc: 'convledger help', module: 'tool/src/memories.mjs', state: () => on() },
+  { id: 'project-memory', title: '项目记忆', group: '记忆', view: 'board', entry: '/app?view=board', doc: 'tool/PRD-memory.md', module: 'tool/src/memories.mjs', state: () => on() },
   {
     id: 'profile', title: '用户画像', group: '记忆', view: 'profile', entry: '/app?view=profile',
-    doc: 'convledger help',
+    doc: 'tool/PRD-memory.md',
     state: ({ root }) => {
       const { prefs, corrupt } = prefsState(root);
       if (corrupt) return { error: PREFS_ERROR };
@@ -107,7 +107,7 @@ export const FEATURES = [
   },
   {
     id: 'guards', title: '错误守卫', group: '记忆', view: 'board', entry: '/app?view=board',
-    doc: 'convledger help', module: 'tool/src/guards.mjs',
+    doc: 'tool/PRD-guards.md', module: 'tool/src/guards.mjs',
     // 只读写操作后刷新的一份小摘要，不扫项目目录。
     state: ({ root }) => {
       const { prefs, corrupt } = prefsState(root);
@@ -121,7 +121,7 @@ export const FEATURES = [
   },
   {
     id: 'mistakes', title: '错题本', group: '记忆', view: 'mistakes', entry: '/app?view=mistakes',
-    doc: 'convledger help', module: 'tool/src/mistakes.mjs',
+    doc: 'tool/PRD-mistakes.md', module: 'tool/src/mistakes.mjs',
     state: ({ root }) => {
       const { prefs, corrupt } = prefsState(root);
       if (corrupt) return { error: PREFS_ERROR };
@@ -134,9 +134,9 @@ export const FEATURES = [
   },
 
   // ── 接入 ──
-  { id: 'hosts', title: '本机 Agent', group: '接入', view: 'board', entry: '/app?view=board', doc: 'convledger help', state: () => on('六家') },
+  { id: 'hosts', title: '本机 Agent', group: '接入', view: 'board', entry: '/app?view=board', doc: 'tool/HOSTS.md', state: () => on('六家') },
   {
-    id: 'hooks', title: '钩子', group: '接入', view: 'board', entry: '/app?view=board', doc: 'convledger help',
+    id: 'hooks', title: '钩子', group: '接入', view: 'board', entry: '/app?view=board', doc: 'tool/PRD-hook.md',
     state: ({ root, home, env }) => {
       const rows = Object.values(integrationEvidence({ root, home, env }));
       const installed = rows.filter((r) => r.hooks.installed).length;
@@ -152,11 +152,11 @@ export const FEATURES = [
       return installed ? on(`${installed}/6 家`) : off('未安装');
     },
   },
-  { id: 'discovery', title: '发现', group: '接入', view: 'board', entry: '/app?view=board', doc: 'convledger help', state: () => on('登记表') },
-  { id: 'llm', title: '模型后端', group: '接入', view: 'settings', entry: '/app?view=settings', doc: 'convledger help', state: ({ root }) => llmState(root) },
+  { id: 'discovery', title: '发现', group: '接入', view: 'board', entry: '/app?view=board', doc: 'tool/PRD-agent-discovery-v2.md', state: () => on('登记表') },
+  { id: 'llm', title: '模型后端', group: '接入', view: 'settings', entry: '/app?view=settings', doc: 'tool/PRD-llm-backend.md', state: ({ root }) => llmState(root) },
   {
     id: 'mcp', title: 'MCP', group: '接入', view: 'board', entry: '/app?view=board',
-    doc: 'convledger help',
+    doc: 'tool/PRD-interface.md',
     state: ({ home = os.homedir(), env = process.env }) => {
       // 全部宿主的真实注册位都要查：不能只看 settings.json，也不能把 qoder-cn / trae-cn /
       // codebuddy 错回落到 Qoder 的路径（2026-11-27 实测误报）。路径与 hooks/install.mjs 同源。
@@ -177,29 +177,29 @@ export const FEATURES = [
       return hits.length ? on(hits.join(' / ')) : off('未注册');
     },
   },
-  { id: 'worker', title: '后台收尾', group: '接入', view: 'board', entry: '/app?view=board', doc: 'convledger help', module: 'tool/src/closeout-auto.mjs', state: () => on('复用单会话') },
+  { id: 'worker', title: '后台收尾', group: '接入', view: 'board', entry: '/app?view=board', doc: 'tool/PRD-closeout-bg.md', module: 'tool/src/closeout-auto.mjs', state: () => on('复用单会话') },
 
   // ── 界面 ──
-  { id: 'board', title: '看板', group: '界面', view: 'board', entry: '/app', doc: 'convledger help', state: () => on() },
-  { id: 'sessions', title: '会话库', group: '界面', view: 'sessions', entry: '/app?view=sessions', doc: 'convledger help', state: () => on() },
-  { id: 'canvas', title: '会话地图', group: '界面', view: 'canvas', entry: '/app?view=canvas', doc: 'convledger help', state: () => on() },
-  { id: 'work', title: '项目工作台', group: '界面', view: 'work', entry: '/app?view=work', doc: 'convledger help', state: () => on() },
-  { id: 'usage', title: '用量', group: '界面', view: 'usage', entry: '/app?view=usage', doc: 'convledger help', state: () => on() },
-  { id: 'settings', title: '模型配置', group: '界面', view: 'settings', entry: '/app?view=settings', doc: 'convledger help', state: () => on() },
+  { id: 'board', title: '看板', group: '界面', view: 'board', entry: '/app', doc: 'tool/PRD-maphub.md', state: () => on() },
+  { id: 'sessions', title: '会话库', group: '界面', view: 'sessions', entry: '/app?view=sessions', doc: 'tool/PRD-library.md', state: () => on() },
+  { id: 'canvas', title: '会话地图', group: '界面', view: 'canvas', entry: '/app?view=canvas', doc: 'tool/PRD-canvas.md', state: () => on() },
+  { id: 'work', title: '项目工作台', group: '界面', view: 'work', entry: '/app?view=work', doc: 'tool/PRD-project-context.md', state: () => on() },
+  { id: 'usage', title: '用量', group: '界面', view: 'usage', entry: '/app?view=usage', doc: 'tool/PRD-usage.md', state: () => on() },
+  { id: 'settings', title: '模型配置', group: '界面', view: 'settings', entry: '/app?view=settings', doc: 'tool/PRD-llm-backend.md', state: () => on() },
   { id: 'guide', title: '使用说明', group: '界面', view: 'guide', entry: '/app?view=guide', doc: 'README.md', state: () => on() },
   { id: 'reward', title: '赞赏', group: '界面', view: 'board', entry: '/app?view=board', doc: 'README.md', state: () => on('微信 · 支付宝') },
 
   // ── 运维 ──
   {
-    id: 'upgrade', title: '升级', group: '运维', view: 'board', entry: '/app?view=board', doc: 'convledger help',
+    id: 'upgrade', title: '升级', group: '运维', view: 'board', entry: '/app?view=board', doc: 'tool/PRD-setup.md',
     state: ({ root, home, env }) => {
       const v = toolVersionState({ tool: path.resolve(root, '..', '..'), home, env });
       const labels = { off: '未部署', partial: '部署不完整', installed: '已是最新', outdated: '版本过期', 'running-old': 'Hub 运行旧版', failed: '升级失败' };
       return { on: v.state === 'installed', detail: labels[v.state] || v.detail };
     },
   },
-  { id: 'pause', title: '全局暂停', group: '运维', view: 'board', entry: '/app?view=board', doc: 'convledger help', state: () => on() },
-  { id: 'tray', title: '托盘与应用窗', group: '运维', view: 'board', entry: '/app?view=board', doc: 'convledger help', state: () => on() },
+  { id: 'pause', title: '全局暂停', group: '运维', view: 'board', entry: '/app?view=board', doc: 'tool/PRD-maphub.md', state: () => on() },
+  { id: 'tray', title: '托盘与应用窗', group: '运维', view: 'board', entry: '/app?view=board', doc: 'tool/PRD-maphub.md', state: () => on() },
 ];
 
 /** 请求时计算：不读快照缓存；每项独立 try/catch，单项失败不连坐。 */

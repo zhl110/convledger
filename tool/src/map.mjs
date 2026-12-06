@@ -3,7 +3,7 @@
 // 旧口径是「一段会话一张画布、一段会话一个端口」（8765 起往后扫）：两个 agent
 // 同时用就是两个端口两个网址，谁先起谁占着。现在只有一个服务、一个地址，
 // 会话由路径决定；`/` 是会话库，`/s/<sid>/` 是某段会话的画布。
-// 契约见命令手册。
+// 契约见 tool/PRD-maphub.md。
 //
 // The page (./../web) is a shell plus a JSON poll, not a server-rendered document:
 // re-rendering from /data.json keeps selection and scroll alive across refreshes.
@@ -31,7 +31,7 @@ import { readPrefs, writePrefs } from './prefs.mjs';
 import { codeFingerprint, alignDeployWatermark } from './version-state.mjs';
 import { readLlm, writeLlm, clearLlm, setEnabled, llmOn, maskKey, probeEndpoints, detectBridge, pickModel, pickCheapModel, classifyModel, modelPolicy, testLlm, saveKeyEntry, listSavedKeys, useSavedKey, removeSavedKey, ensureActiveSaved, setModel, updateKeyEntry, setModelPolicy, refreshModelCatalog, isOmniRoute, isLoopbackURL, KNOWN_ENDPOINTS, savedKeyConfig } from './llm.mjs';
 import { liveStatus, readLlmOutage } from './llm-status.mjs';
-import { runIntegration, liveAgentSnapshot } from './status.mjs';
+import { runIntegration } from './status.mjs';
 import { readUserMemories } from './memories.mjs';
 import { readSummary, readAllMistakes, readMistakes, setMistakeStatus, rootFixMistake } from './mistakes.mjs';
 import { readGuardSummary, readUserGuards, readAllGuardsAcrossProjects, makePermanent, retireAnyGuard, putGuards } from './guards.mjs';
@@ -43,6 +43,7 @@ import { readActivities } from './activity.mjs';
 import { readRemoteState, checkRemoteAsync, createRemoteChecker, readUpdateJob, writeUpdateJob, finishUpdateJob, updateJobFile, updateLogFile } from './remote-update.mjs';
 import { readProjectSource } from './project-context.mjs';
 import { cacheIdentity, failureFreshnessState, freshness, freshnessError } from './freshness.mjs';
+import { createRequestLog } from './request-log.mjs';
 
 const WEB = new URL('../web/', import.meta.url).pathname.replace(/^\/(\w:)/, '$1').replace(/\\/g, '/');
 const CLI = new URL('../bin/convledger.mjs', import.meta.url).pathname.replace(/^\/(\w:)/, '$1').replace(/\\/g, '/');
@@ -253,6 +254,9 @@ export async function serveMap(opts = {}) {
   // ---- 常驻直到明确停：hub 不再按空闲时间自杀。托盘在退出时显式停它，
   // 命令行用 `convledger map --stop`；窗口关了、托盘还活着时它继续供热。
 
+  // hub 的请求留痕器：异常全记、正常采样、超限轮转（request-log.mjs）。
+  const requestLog = createRequestLog(path.join(path.dirname(root), 'hub-requests.log'));
+
   const server = http.createServer(async (req, res) => {
     if (!HOST_OK(req.headers.host, port0)) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
@@ -290,11 +294,10 @@ export async function serveMap(opts = {}) {
       String(req.headers['x-hub-key'] || '')]
       .find((v) => v.length === hubToken.length && crypto.timingSafeEqual(Buffer.from(v), Buffer.from(hubToken)));
     const isPublic = method === 'GET' && PUBLIC_STATIC.has(url);
-    // 请求留痕（2026-11-14 排查启动卡死）：只记路径与钥匙来源位，不记 token 本身。
-    try {
-      const note = `${qk ? 'k' : '-'}${req.headers.cookie ? 'c' : '-'}${req.headers['x-hub-key'] ? 'h' : '-'} → ${supplied ? 'pass' : isPublic ? 'pub' : '403'}`;
-      fs.appendFileSync(path.join(path.dirname(root), 'hub-requests.log'), `${new Date().toISOString()} ${method} ${url.slice(0, 120)} auth=${note}\n`);
-    } catch { /* 留痕失败不影响服务 */ }
+    // 请求留痕：异常全记、正常 GET 采样、文件有界轮转（request-log.mjs；旧版每请求同步写一行，
+    // 21 天 21 万行/16.9MB，全部挂在主线程上）。只记路径与钥匙来源位，不记 token 本身。
+    const note = `${qk ? 'k' : '-'}${req.headers.cookie ? 'c' : '-'}${req.headers['x-hub-key'] ? 'h' : '-'} → ${supplied ? 'pass' : isPublic ? 'pub' : '403'}`;
+    requestLog(`${new Date().toISOString()} ${method} ${url.slice(0, 120)} auth=${note}`, { status: !supplied && !isPublic ? 403 : 200, method });
     if (!supplied && !isPublic) {
       return send(403, 'text/plain; charset=utf-8', '403 · 本看板只对桌面应用窗口开放（浏览器 Web 入口已下线）。\n从桌面图标打开，或跑 convledger app。\n');
     }
@@ -893,11 +896,14 @@ export async function serveMap(opts = {}) {
         if (method !== 'GET') return send(405, 'text/plain; charset=utf-8', '只支持 GET\n');
         return json(200, { ok: true, at: new Date().toISOString(), outage: readLlmOutage(root) });
       }
-      // 本机 Agent 实时通道：每次现查装机与连接证据，不走 status 的 8 秒快照缓存。
-      // 看板用它覆盖旧卡片——卸载了的立即消失，摘掉的层立即变「部分接入/未连接」。
+      // 本机 Agent 实时通道：走 refresh 的后台缓存（15s TTL、异步探测），主线程零同步探测。
+      // 看板用它覆盖旧卡片——卸载了的立即消失（重新算完后），摘掉的层立即变「部分接入/未连接」。
       if (url === '/agents.json') {
         if (method !== 'GET') return send(405, 'text/plain; charset=utf-8', '只支持 GET\n');
-        try { return json(200, liveAgentSnapshot(root)); }
+        try {
+          const { payload, refreshing, freshness: state } = await refresh.getAgents(root);
+          return json(200, { ...payload, refreshing, freshness: state });
+        }
         catch (e) { return json(500, { ok: false, error: String(e?.message ?? e).split('\n')[0] }); }
       }
       if (url === '/status.json') {

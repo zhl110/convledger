@@ -58,6 +58,10 @@ export const SUMMARY_DONE_MAX = 48;
 export const SUMMARY_NEED_MAX = 80;
 export const SUMMARY_LESSON_MAX = 96;
 export const SUMMARY_TASK_TITLE_MAX = 18;
+// 长度软上限（2026-12-05 用户定）：目标值只是卡片首选尺寸，不是拒收线——
+// 目标×2 以内照收（账本存全文，卡片 clamp 折叠显示），只有超过×2 才拒收重写。
+// 理由：中景卡 420px 高、内容约 300px，留白足够折叠；「内容合理但长」打回重写只会白烧 token。
+export const SUMMARY_SOFT_MULTIPLIER = 2;
 // 一整格文本若是块内某句原话的连续子串（去标点后 ≥8 字），那就是截段不是综述。
 export const SUMMARY_MIN_QUOTE_OVERLAP = 8;
 // 阶段层（phases.json，PRD-phases）。宽度仍用 wlen 的格数：括号 chip 与卡面同一把尺；
@@ -88,7 +92,7 @@ export const DOC_MAX_FILES = 80;
 export const DOC_MAX_HEADS = 60;
 export const DOC_MAX_DEPTH = 3;
 export const REVISION_SHARE = 0.4; // ≥ this overlap with the previous claim ⇒ 修订, not 新增
-// Topic layer . TOPIC_NAME_MAX reuses the claim handle's width on
+// Topic layer (tool/PRD-topics.md). TOPIC_NAME_MAX reuses the claim handle's width on
 // purpose: a topic name is a routing handle, so the cap that makes a claim routable
 // makes a topic label routable too.
 export const TOPIC_NAME_MAX = CLAIM_TOPIC_MAX;
@@ -105,7 +109,7 @@ export const REQUEST_TEXT_MAX = 500;
 // 超额按完整材料单元分批，未装入的留下批，不静默截断。
 export const NEW_MATERIAL_TOKENS = 6000;
 
-// 项目记忆层（memories.json，命令手册 G0）：一条记忆一句话，
+// 项目记忆层（memories.json，tool/PRD-memory.md §五 G0）：一条记忆一句话，
 // 不把整段对话搬进来。text 用 tok——右栏一行放不下就不是能读的记忆。
 export const MEMORY_TEXT_MAX = 80; // tokens（lib.tok）
 export const MEMORY_TOPIC_MAX = CLAIM_TOPIC_MAX; // 与 claim 把手同一把尺，不新造

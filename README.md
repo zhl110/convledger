@@ -12,7 +12,7 @@
 
 [![zero runtime deps](https://img.shields.io/badge/runtime%20deps-0-4fd6a7)](#为什么它不糊弄你)
 [![node](https://img.shields.io/badge/Node-%E2%89%A520-5aa9ff)](#五分钟跑起来)
-[![release](https://img.shields.io/badge/release-v0.3.113-b98cff)](https://github.com/zhl110/convledger/releases/tag/v0.3.113)
+[![release](https://img.shields.io/badge/release-v0.3.127-b98cff)](https://github.com/zhl110/convledger/releases/tag/v0.3.127)
 [![served locally](https://img.shields.io/badge/served%20on-127.0.0.1%3A8765-f2b45a)](#页面长这样)
 
 ![本机看板：整理覆盖、账本总量、六家 agent 卡片与错题告警](docs/img/app.png)
@@ -87,7 +87,7 @@
 | **阶段** | 连续几步算一程，配六格说明 | 模型写 · 工具验 |
 | **章** | 几十程并成「一大块」，九格接手页 | 模型写 · 工具验 |
 
-**正文一个字都不搬进账本。** 段、块、步、阶段、章都只是索引；要读原文就 `body S07`，锚点解引用回源 JSONL。源日志被宿主清掉了，会回落到画布服务过的那份逐字归档，并明确声明「读自归档，不是新的真相」。
+**正文一个字都不搬进账本。** 段、块、步、阶段、章都只是索引；要读原文就 `body S07`，锚点解引用回源 JSONL。源日志被宿主清掉了，会回落到画布服务过的那份逐字归档，并明确声明「读自归档，不是新的真相」——这份归档自此就是那份对话的**唯一副本**，清理 `tool/out/` 前先把它们备份走。
 
 ## 五分钟跑起来
 
@@ -96,7 +96,6 @@
 # 2) 克隆仓库
 git clone https://github.com/zhl110/convledger.git
 cd convledger
-# 已配 SSH 的也可以用：git clone git@github.com:zhl110/convledger.git
 
 # 3) 装起来（按 Agent 选装，不再一键把所有检测到的全装上）
 #    Windows：双击 install.cmd → 列出现有 Agent，问你装哪个；
@@ -208,7 +207,7 @@ basis=model（归纳，不过六条判据） · 写于 2026-11-03 03:30
 - **锚点带 hash，账本一变旧说明自动失效**，回落成结构事实，绝不把旧的概括挂到新的内容上。
 - **模型写的一律标注**：页面上写着「模型综述／模型说明（归纳，不过六条判据）」，`basis=model` 永远不等于 `verified`。
 - **标题不许截原话**：卡片题名优先用综述；没有综述只许写「写 xx 等 n 件」这类派生标题并标注，不拿半句用户原话顶替。
-- **派生数据可整目录重建**，对源日志全程只读；`tool/out/` 删掉，账本从源文件重新长出来。
+- **结构账本可整目录重建**，对源日志全程只读；`tool/out/` 删掉，账本从源文件重新长出来。**唯一例外是逐字归档**：画布服务过的会话在 `store/<会话>/source.jsonl` 留一份逐字副本，宿主清掉源日志后它就是那份对话的唯一副本，删了找不回来——`setup --uninstall` 会先点名哪些会话只剩归档。
 - **hook 是只读推送层**：拿不到账本就一个字都不注（fail-open），也不许在 hook 里现写阶段或综述——那等于绕过闸门往上下文里塞话。
 
 ## 命令一览
@@ -244,22 +243,22 @@ basis=model（归纳，不过六条判据） · 写于 2026-11-03 03:30
 | 桌面窗口 | Edge/Chrome `--app` 应用窗：无地址栏/标签页、不加载扩展、单实例聚焦；任务栏图标由托盘按真实像素尺寸注入，favicon/manifest 免票提供 | 窗口、任务栏分组与 Alt-Tab 归浏览器进程；Edge 首次启动专用 profile 可能自建「Microsoft Edge」桌面快捷方式，已用 `--no-first-run` / `--no-default-browser-check` 抑制，历史遗留可直接删；不内置 Electron 或原生桌面壳 |
 | 权限与数据 | 按用户安装，不需要管理员；只读宿主日志，写 `tool/out` 与用户级 Skill/hooks 配置；hub 只监听回环 | 系统休眠、锁屏、多用户并发没有专门验证；宿主 hook 投递仍依赖宿主应用本身在运行 |
 
-宿主（Qoder / Qoder CN / Claude Code / WorkBuddy / OpenCode / Codex）的接入位置、事件名与投递证据**不在本节**，以 `convledger caps --json` 为准；状态分「已验证 / 部分验证 / 未实测」。
+宿主（Qoder / Qoder CN / Claude Code / WorkBuddy / OpenCode / Codex）的接入位置、事件名与投递证据**不在本节**，以 [tool/HOSTS.md](tool/HOSTS.md) 为准；状态分「已验证 / 部分验证 / 未实测」。
 
 ## 如实的边界
 
 - 「干净机器上双击 `install.cmd`」这条路径在开发机上没法验（会动真桌面），只在隔离的临时用户目录里从头走过装与撤。
-- OpenCode 插件投递与后台派活已在真机跑通（见 `convledger caps --json`），但**改完插件要重启 OpenCode**：常驻 service 不热加载用户目录里的插件；它的投影是缓存，锚点指向投影字节而非宿主原始行。Claude Code 真机也跑通了 SessionStart 注入、Stop 回流建账与 **Agent（`run_in_background: true`）后台派活**——后台子代理在主线结束后仍写出文件，压缩事件未单独取证；headless 用 `--allowedTools` 时要放行 Bash/PowerShell，子代理才跑得了 convledger。Qoder CN 0.5.21 已真机验证压缩边界、SessionStart 注入、PreToolUse / PostToolUse、独立 `qoder-cn` 归因，以及 Stop 与模型后端 `closeout --auto` 执行、结果落盘和冻结会话补写；仅未接模型时的独立后台会话派活仍未单独取证。改派活方式前先读 `convledger caps --json` 的「六家的脾气」与「派活入口必须先核实」：工具名必须在该宿主当前版本的 SDK/文档里对得上，并有真机留痕；`convledger caps` 会点名缺出处或已证伪的表项。当前六家接入状态以 `convledger caps --json` 的 `status` / `gaps` 与 `convledger caps --json` 一页表为唯一权威：**Qoder / Claude Code / WorkBuddy / OpenCode 四家已验证，Qoder CN 部分验证，Codex 未实测**；CHANGELOG 历史条目里的「未实测」是当时结论，不代表现在。
+- OpenCode 插件投递与后台派活已在真机跑通（见 [`tool/HOSTS.md`](tool/HOSTS.md)），但**改完插件要重启 OpenCode**：常驻 service 不热加载用户目录里的插件；它的投影是缓存，锚点指向投影字节而非宿主原始行。Claude Code 真机也跑通了 SessionStart 注入、Stop 回流建账与 **Agent（`run_in_background: true`）后台派活**——后台子代理在主线结束后仍写出文件，压缩事件未单独取证；headless 用 `--allowedTools` 时要放行 Bash/PowerShell，子代理才跑得了 convledger。Qoder CN 0.5.21 已真机验证压缩边界、SessionStart 注入、PreToolUse / PostToolUse、独立 `qoder-cn` 归因，以及 Stop 与模型后端 `closeout --auto` 执行、结果落盘和冻结会话补写；仅未接模型时的独立后台会话派活仍未单独取证。改派活方式前先读 [`tool/HOSTS.md`](tool/HOSTS.md) 的「六家的脾气」与「派活入口必须先核实」：工具名必须在该宿主当前版本的 SDK/文档里对得上，并有真机留痕；`convledger caps` 会点名缺出处或已证伪的表项。当前六家接入状态以 `convledger caps --json` 的 `status` / `gaps` 与 [`tool/HOSTS.md`](tool/HOSTS.md) 一页表为唯一权威：**Qoder / Claude Code / WorkBuddy / OpenCode 四家已验证，Qoder CN 部分验证，Codex 未实测**；CHANGELOG 历史条目里的「未实测」是当时结论，不代表现在。
 - 块综述、阶段与章说明**必须由模型在会话里补**，工具不代写；`outstanding` 是链路欠项的唯一出口，缺的就摆在报告里。
 - 上面那些界面图是当前版本的真机渲染（架构页除外，它是工具自身的模块图）；看板与会话库的标题、统计数字用中性演示值，真实界面结构相同，内容是你自己的会话。
 
 ## 版本、升级与卸载
 
-- **版本看 tag 与 CHANGELOG**：当前 `v0.3.113`（[发布说明](https://github.com/zhl110/convledger/releases/tag/v0.3.113)）。`v0.1.0` 是第一个对外版本；之后的**对外功能批次**才进一个小版本（0.1 → 0.2 → 0.3），补丁号随开发提交递增（0.3.x，应用窗显示的版本就是它），接口稳定之前不进 1.0。**基准版**（`tool/package.json`）与**对外 tag** 不同源：对外 tag 取发布当天的构建号，基准版只在功能批次时手动上调，详见 `PUBLISH.md` 第 4 节。发布记录在 [Releases](https://github.com/zhl110/convledger/releases)，行为级变更逐条在 [CHANGELOG.md](CHANGELOG.md)，命令行看对外版本：`convledger --version`。
-- **v0.3.113 亮点**：六家宿主统一六态状态与接入回执；任务范围四分类、规则/经验有效集；统一新鲜度与失败恢复；桌面启动与模型断供口径修整；前台补账改为常驻会话 + 定时器主动注入（不用先发一条消息点火）。完整清单见发布说明。
-- **机制总览**：运行流程、收尾/补账/画像、档位位置、规则与已知边界一页看 `convledger help`。
+- **版本有两个号，别混**：**基准版**见 `tool/package.json`（只在对外功能批次时手动上调）；**构建号**是桌面应用窗与 brief 显示的版本 = 基准 patch + 自上次改 package.json 以来的提交数（会随开发提交递增）。**对外 tag / Release 一律用发布当天的构建号**——当前 `v0.3.127`（[发布说明](https://github.com/zhl110/convledger/releases/tag/v0.3.127)），不是基准版。`v0.1.0` 是第一个对外版本；接口稳定之前不进 1.0。发布记录在公开仓 [Releases](https://github.com/zhl110/convledger/releases)，行为级变更逐条在 [CHANGELOG.md](CHANGELOG.md)。命令行看对外版本：`convledger --version`。发布口径详见 `PUBLISH.md` 第 4 节。
+- **v0.3.127 亮点**：设置页状态 hero 化与模型分组折叠；桌面启动闪窗根治（主窗首帧即见）；说明书按使用路径重排；综述长度改软上限（内容合理但长不再打回重写，卡片留白折叠）；前台补账常驻会话 + 定时器主动注入。完整清单见发布说明。
+- **机制总览**：运行流程、收尾/补账/画像、档位位置、规则与已知边界一页看 [tool/MECHANISM.md](tool/MECHANISM.md)。
 - **升级**：`git pull --ff-only` 落地后 `post-merge` 转发壳自动跑 `upgrade`，一次对齐八家 Skill 副本、快捷方式、hub 与版本水位；新机器先跑 `convledger on` 或 `setup` 装上钩子。纯版本升级只做 `upgrade --check` + hub `/health` 轻量确认，全量自测只在改过 `tool/src` 或 `tool/test` 时跑。改了 `tool/web/` 或 `src/` 要重启 hub（`map --stop` 再 `map`），**已经开着的页面刷新一次**。
-- **卸载**：`setup --uninstall` 只撤自己写过的东西——Skill 文件、`settings.json.hooks` 里自己的六条（别人的 hook 与配置键原样保留）、那两个快捷方式。账本与导出是派生数据，命令只打印路径，删不删由你决定。
+- **卸载**：`setup --uninstall` 只撤自己写过的东西——Skill 文件、`settings.json.hooks` 里自己的六条（别人的 hook 与配置键原样保留）、那两个快捷方式。账本的结构部分是派生数据，命令只打印路径，删不删由你决定；但逐字归档不可重建——卸载时会点名「源日志已被宿主清掉、归档是唯一副本」的会话，删目录前先把它们备份走。
 
 ## 目录与工程侧
 
@@ -276,13 +275,13 @@ tool/
                             agents/（宿主图标）、icons/、vendor/（Three.js 本地副本）
   hooks/                    ledger-brief.mjs（Qoder/WorkBuddy）、opencode.mjs + 插件、install.mjs
   skill/                    convledger 正本与 install.mjs（同步到各宿主用户级目录）
-  out/                      派生数据：store/<会话>/、projects/<键>/、exports/（可整目录重建，不入库）
+  out/                      派生数据：store/<会话>/（含逐字归档，宿主清源后唯一副本）、projects/<键>/、exports/（结构可重建，不入库）
 docs/img/                   README 用的图
 ```
 
 - 提交前密钥扫描：`node tool/scan-secrets.mjs`（gitleaks 扫历史与暂存区；`--staged` 只扫暂存）。
-- 自测：给一个你自己的会话样本再跑——`CONVLEDGER_SELFTEST_SESSION=<会话.jsonl> node --test tool/test/selftest.mjs`；公开仓不随仓库带任何真人会话。（含 LLM 接管与五段补账、升级轻量确认、OpenCode 投影与跨实例派活闸门、Claude Code 会话根与补建账本、setup 宿主检测与隔离 HOME 端到端装/撤、桌面窗与托盘、错题采集/召回/根治移除、署名与命令面漂移守卫）。
-- 几条不能破的纪律：**正文不搬进账本**、**闸门不过就不写**、**没验过的不说通过**、**hook 只读**。细则见 `convledger help` 与页面「说明」。
+- 自测：`node tool/test/selftest.mjs`（含 LLM 接管与五段补账、升级轻量确认、OpenCode 投影与跨实例派活闸门、Claude Code 会话根与补建账本、setup 宿主检测与隔离 HOME 端到端装/撤、桌面窗与托盘、错题采集/召回/根治移除、署名与命令面漂移守卫）。
+- 几条不能破的纪律：**正文不搬进账本**、**闸门不过就不写**、**没验过的不说通过**、**hook 只读**。细则见命令行 `--help` 与说明书页。
 
 ## 免责声明
 
@@ -293,11 +292,11 @@ docs/img/                   README 用的图
 
 ## 许可
 
-本项目采用 [PolyForm Shield License 1.0.0](LICENSE.md)（含 Required Notice）：**免费使用全部功能、允许修改；不得将其作为付费或商业分发**。这不是 OSI 开源许可，详见 LICENSE.md。
+源码可见：源码可见，**免费使用全部功能、允许二创、允许非商业分享；不可以售卖或收费分发**；二创必须保留 `Required Notice` 并遵守附加条款。完整条款见 [LICENSE.md](LICENSE.md)——采用 PolyForm Shield 1.0.0，不是 OSI 开源许可。
 
 ## 数据与隐私
 
-会话原文、按锚点派生的账本、项目导出与会话笔记都只留在使用者本机：`tool/out/` 与 `convledger-export/` 刻意不入库，删掉也能从源日志重建。仓库里只有代码、文档与中性演示图；演示图不包含任何真人会话内容。
+账本、导出与会话原文只留在你本机，不会上传；工具只读宿主的会话日志，产出都写在 `tool/out/`。仓库不携带任何真实会话内容。
 
 ## 如果它帮到了你
 
@@ -311,3 +310,16 @@ docs/img/                   README 用的图
 微信 · 支付宝
 
 扫码即表示你了解：这是个人赞赏，不是商品或服务交易。感谢支持。
+
+内容由AI生成
+
+---
+AIGC:
+  Label: "1"
+  ContentProducer: 001191340100MA8QP9WJ5400000
+  ProduceID: d32fc409-35c1-4789-b2f2-256f385a4490:b5d2e278-13df-4c86-b115-2ddcd2b5da8f
+  ReservedCode1: ""
+  ContentPropagator: 001191340100MA8QP9WJ5400000
+  PropagateID: d32fc409-35c1-4789-b2f2-256f385a4490:b5d2e278-13df-4c86-b115-2ddcd2b5da8f
+  ReservedCode2: ""
+---

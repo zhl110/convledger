@@ -18,13 +18,14 @@
 // worker 懒起 + unref：--rebuild 0 且模型层没变的自测路径从不 spawn 它；hub stop() 时 terminate。
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { readView } from './view.mjs';
 import { readNotes, readRequests } from './notes.mjs';
 // 宿主进程探测走异步 execFile：主线程不等 tasklist/PowerShell，worker 线程里不做同步进程探测。
 // 主线程拿到的 running 通过 job 传给 worker，statusSnapshot 收到它就不再自己探测。
-import { cachedRunningHosts, detectRunningHostsAsync, statusEnvironment, statusScope } from './status.mjs';
+import { cachedRunningHosts, detectRunningHostsAsync, statusEnvironment, statusScope, liveAgentSnapshotAsync } from './status.mjs';
 import { cacheIdentity, failureFreshnessState, freshness, freshnessError } from './freshness.mjs';
 
 // core＝readView 真正读的结构与模型层；human＝人写的两张小表。分开签名，才能把
@@ -334,9 +335,11 @@ export function createRefresh() {
   /** 唯一的全库快照通道：命中即回；过期/冷开回旧值或空壳 + 派一个后台 job；绝不阻塞请求。
    *  冷开给后台 1.5s 宽限：小夹具（worker 里 status→projects 串行排队）能出真数据，
    *  真机 2836 本算不完就回空壳并标 refreshing，5 秒后轮询补上。等待是 await（不占事件循环），
-   *  /health 与别的请求照常即时响应——这才是不卡死的关键，不是把等待压到 0。 */
+   *  /health 与别的请求照常即时响应——这才是不卡死的关键，不是把等待压到 0。
+   *  job 可以是 worker 任务（对象/返回对象的函数），也可以是 { local: async fn }——
+   *  local 在主线程异步算（execFile 不阻塞事件循环；worker 里 spawnSync 会死锁，探测类必须走这条）。 */
   const COLD_WAIT_MS = 1500;
-  async function cached(key, ttlMs, job, fallback, pick, { fresh = false, signature = null, outputSignature = null, signatureProbe = null, accept = null } = {}) {
+  async function cached(key, ttlMs, job, fallback, pick, { fresh = false, signature = null, outputSignature = null, signatureProbe = null, accept = null, coldWaitMs = COLD_WAIT_MS } = {}) {
     let e = cache.get(key);
     if (!e) {
       e = { payload: fallback, at: 0, job: null, revision: null, generatedAt: new Date().toISOString(), lastSuccessAt: null, error: null, errorState: null, signature: null, inputSignature: null, retryAt: 0, probe: null, probeRetryAt: 0, stale: false };
@@ -367,38 +370,40 @@ export function createRefresh() {
     if (e.at && !e.stale && Date.now() - e.at < ttlMs) return result();
     if (!e.job) {
       e.generatedAt = new Date().toISOString();
-      e.job = dispatch(typeof job === 'function' ? job() : job)
-        .then((m) => {
-          if (accept && !accept(m)) {
-            const error = new Error('后台结果不完整，已保留上一次成功载荷');
-            error.code = 'partial-failed';
-            throw error;
-          }
-          e.payload = pick(m);
-          e.at = Date.now();
-          e.revision = m.revision ?? e.revision;
-          e.lastSuccessAt = new Date().toISOString();
-          e.generatedAt = e.lastSuccessAt;
-          e.error = null;
-          e.errorState = null;
-          e.retryAt = 0;
-          e.probeRetryAt = 0;
-          e.stale = false;
-          const observed = input ?? outputSignature?.(m) ?? null;
-          e.signature = observed ?? e.signature;
-          e.inputSignature = observed ?? e.inputSignature;
-        })
-        .catch((error) => {
-          e.errorState = failureFreshnessState(error, { worker: error?.worker });
-          e.error = freshnessError(error, e.errorState);
-          e.generatedAt = new Date().toISOString();
-          e.at = e.lastSuccessAt ? Date.parse(e.lastSuccessAt) : 0;
-          e.retryAt = Date.now() + 15000;
-        })
-        .finally(() => { e.job = null; });
+      const settle = (m) => {
+        if (accept && !accept(m)) {
+          const error = new Error('后台结果不完整，已保留上一次成功载荷');
+          error.code = 'partial-failed';
+          throw error;
+        }
+        e.payload = pick(m);
+        e.at = Date.now();
+        e.revision = m.revision ?? e.revision;
+        e.lastSuccessAt = new Date().toISOString();
+        e.generatedAt = e.lastSuccessAt;
+        e.error = null;
+        e.errorState = null;
+        e.retryAt = 0;
+        e.probeRetryAt = 0;
+        e.stale = false;
+        const observed = input ?? outputSignature?.(m) ?? null;
+        e.signature = observed ?? e.signature;
+        e.inputSignature = observed ?? e.inputSignature;
+      };
+      const fail = (error) => {
+        e.errorState = failureFreshnessState(error, { worker: error?.worker });
+        e.error = freshnessError(error, e.errorState);
+        e.generatedAt = new Date().toISOString();
+        e.at = e.lastSuccessAt ? Date.parse(e.lastSuccessAt) : 0;
+        e.retryAt = Date.now() + 15000;
+      };
+      const raw = typeof job === 'function' ? job() : job;
+      e.job = raw && typeof raw.local === 'function'
+        ? Promise.resolve().then(raw.local).then(settle).catch(fail).finally(() => { e.job = null; })
+        : dispatch(raw).then(settle).catch(fail).finally(() => { e.job = null; });
     }
     // 只有真正的空壳才等 worker；磁盘快照/旧真实载荷立即回，后台继续校准。
-    if (!e.at && e.payload === fallback) await Promise.race([e.job, new Promise((r) => setTimeout(r, COLD_WAIT_MS))]);
+    if (!e.at && e.payload === fallback) await Promise.race([e.job, new Promise((r) => setTimeout(r, coldWaitMs))]);
     return result();
 
     function result() {
@@ -413,19 +418,20 @@ export function createRefresh() {
   }
 
   /** App 快照（status + sessions 共用一份）：冷开也给结构完整的空壳，5 秒后轮询出真数据。
-   *  进程探测在后台异步进行，首轮先用活动证据，后续轮次复用 30 秒进程缓存。 */
+   *  进程探测在后台异步进行，首轮先用活动证据，后续轮次复用 30 秒进程缓存。
+   *  磁盘快照存在时当作刚出炉的一轮：开屏直接吃现成画面、不派强制校准（2026-12-05）——
+   *  旧版只要磁盘有快照就 fresh:true，每次冷开都全量重算＋挂「正在更新面板」。
+   *  数据多大都不该堵打开那一瞬；TTL 8 秒后照样有一轮后台校准，真实年龄仍在 savedAt 里。 */
   async function appSnapshot(root, opts = {}) {
     const fallback = { status: EMPTY_STATUS, sessions: EMPTY_SESSIONS };
     const home = opts.home;
     const env = opts.env || process.env;
     const key = cacheIdentity(root, `app:${statusScope(root, { home, env })}`);
-    let diskSnapshot = null;
     if (!cache.has(key)) {
       const disk = readAppSnapshot(root, { home, env });
-      diskSnapshot = disk;
       cache.set(key, {
         payload: disk?.payload ?? fallback,
-        at: 0,
+        at: disk ? Date.now() : 0,
         job: null,
         revision: disk?.revision ?? null,
         generatedAt: disk?.savedAt || new Date().toISOString(),
@@ -442,7 +448,7 @@ export function createRefresh() {
     return cached(key, 8000, () => {
       detectRunningHostsAsync();
       return { kind: 'status', root, home, env: statusEnvironment(env), running: cachedRunningHosts(), force: !!opts.fresh || forceStatus };
-    }, fallback, (m) => ({ status: m.status, sessions: m.sessions }), { ...opts, fresh: !!opts.fresh || !!diskSnapshot });
+    }, fallback, (m) => ({ status: m.status, sessions: m.sessions }), { ...opts, fresh: !!opts.fresh });
   }
 
   /** 自动建账 sweep：派给后台 worker，串行、封顶。主线程只负责派发，不 listSessions/build。
@@ -469,6 +475,17 @@ export function createRefresh() {
       });
   }
 
+  /** 宿主实时通道的缓存版：主线程异步算（reg/tasklist 全 execFile），15s 内回缓存、单飞重算。
+   *  原版每请求同步 spawnSync tasklist+reg×3+wscript，单次实测 2.4s、看板 5s 轮询＝
+   *  hub 主线程一半时间在堵，看板开着就卡。连接/断开等操作用 invalidateApp 主动失效。 */
+  const EMPTY_AGENTS = { at: null, hosts: [], discovered: { candidates: [], suspected: [] }, bookkeeper: null };
+  async function getAgents(root, { home = os.homedir(), env = process.env } = {}) {
+    detectRunningHostsAsync();
+    return cached(cacheIdentity(root, 'agents'), 15000, () => ({
+      local: async () => ({ payload: await liveAgentSnapshotAsync(root, { home, env }) }),
+    }), EMPTY_AGENTS, (m) => m.payload, { coldWaitMs: 4000 });
+  }
+
   /** 项目清单：projectsOf 要遍历全部账本（实测 11.7s），只能走 worker。 */
   async function getProjects(root, { fresh = false } = {}) {
     return cached(cacheIdentity(root, 'projects'), 15000, { kind: 'projects', root },
@@ -492,6 +509,7 @@ export function createRefresh() {
     getView,
     runningJobs,
     getUsage,
+    getAgents,
     getProjects,
     getProjectDetail,
     sweep,
@@ -500,7 +518,7 @@ export function createRefresh() {
     invalidateApp(root) {
       const prefix = root ? `${cacheIdentity(root, '')}` : '';
       for (const [key, e] of cache) {
-        if (key.includes('\0app:') && (!root || key.startsWith(prefix))) {
+        if ((key.includes('\0app:') || key.includes('\0agents')) && (!root || key.startsWith(prefix))) {
           e.at = 0; e.error = null; e.errorState = null; e.stale = true; e.forceStatus = true;
         }
       }

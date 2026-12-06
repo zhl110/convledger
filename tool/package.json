@@ -1,6 +1,6 @@
 {
   "name": "convledger",
-  "version": "0.3.113",
+  "version": "0.3.127",
   "private": true,
   "description": "带锚点的会话结构账本 — 边聊边压、压完还能溯源回原文",
   "author": {
@@ -19,7 +19,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "selftest": "node test/selftest.mjs"
-  },
-  "license": "PolyForm-Shield-1.0.0"
+    "selftest": "node test/selftest.mjs",
+    "index:current": "node src/cli.mjs index <你的会话日志文件>"
+  }
 }

@@ -1,7 +1,7 @@
 // agent 登记表：发现与接入的**单一数据源**（数据不是 if）。
 //
 // 每条回答三件事：①怎么认出它（match）②怎么接进去（access）③有没有真实现（adapted）。
-// 纪律（命令手册 记过两次的坑）：access.kind 只写**有出处**的通道；ready=false 表示
+// 纪律（HOSTS.md 记过两次的坑）：access.kind 只写**有出处**的通道；ready=false 表示
 // 通道定了但实现没落地——卡片给禁用按钮 + 写清缺什么，绝不猜形状去写配置。
 //
 //   kind: hooks → 写钩子（hooks/install.mjs 已有实现）

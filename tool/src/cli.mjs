@@ -11,7 +11,7 @@ import { build, RULE_AUTHOR } from './build.mjs';
 import { indexWindowed, rawRecords, SLICE_BYTES } from './window.mjs';
 import { listSessions } from './project.mjs';
 import { libraryOf, findSession, RUNNER_LABEL } from './library.mjs';
-import { writeStore, loadLedger, resolveSegments, renderBody, searchLedger, storeDir, trace, readTrace, checkAnchor, anchorChecker, archiveState, syncArchive, effectiveSource } from './store.mjs';
+import { writeStore, loadLedger, resolveSegments, renderBody, searchLedger, storeDir, trace, readTrace, checkAnchor, anchorChecker, archiveState, syncArchive, effectiveSource, archiveAudit } from './store.mjs';
 import { proveInput, renderProve, materials, validateClaim, norm } from './claims.mjs';
 import { readTopics, writeTopics, validateLabel, publishedTopics, BRANCH_STATES } from './topics.mjs';
 import { readView, clip } from './view.mjs';
@@ -74,7 +74,7 @@ const DEFAULT_STORE = (TOOL_ROOT + '/out/store').replace(/\\/g, '/');
 process.stdout.on('error', (e) => { if (e.code !== 'EPIPE') throw e; });
 
 // 无值旗标：给了就是 true，绝不去吞后面那个 token。
-const BOOL_FLAGS = new Set(['full', 'text', 'reset', 'json', 'all', 'missing', 'tasks', 'pending', 'phases', 'digest', 'help', 'version', 'open', 'serve', 'stop', 'force', 'list', 'check', 'prepare', 'status', 'retry', 'no-hooks', 'no-shortcut', 'no-open', 'no-hub', 'hub', 'choose', 'copy', 'uninstall', 'keep-hub', 'migrate-legacy', 'dry-run', 'refresh', 'purge', 'bridge', 'magpie', 'test', 'clear', 'auto', 'keys', 'on', 'off', 'report', 'match', 'mcp', 'no-mcp', 'stats', 'rebuild']);
+const BOOL_FLAGS = new Set(['full', 'text', 'reset', 'json', 'all', 'missing', 'tasks', 'pending', 'phases', 'digest', 'help', 'version', 'open', 'serve', 'stop', 'force', 'list', 'check', 'prepare', 'status', 'retry', 'no-hooks', 'no-shortcut', 'no-open', 'no-hub', 'hub', 'choose', 'copy', 'uninstall', 'keep-hub', 'migrate-legacy', 'dry-run', 'refresh', 'purge', 'bridge', 'magpie', 'test', 'clear', 'auto', 'keys', 'on', 'off', 'report', 'match', 'mcp', 'no-mcp', 'stats', 'rebuild', 'export']);
 
 function parseArgs(argv) {
   // 命令不一定是 argv[0]：`convledger --help`、`convledger --store DIR steps` 开头是旗标。
@@ -154,7 +154,7 @@ const usage = () => `convledger · v${VERSION} — 会话结构账本（派生�
   convledger hooks                                              推送通路体检：settings.json 挂没挂、宿主实际发过哪些事件、最近一次注入多少 tok
                                                              注册/卸载：node tool/hooks/install.mjs [--probe|--remove]
   convledger digest [--block N] [--tasks] [--phases]             写综述/阶段说明的素材：逐块原话/回复/产物，或全量步表+文档标题清单
-  convledger summarise --put <file|->                          写入模型综述（五格/任务题名）；四道闸门全过才落盘并重建
+  convledger summarise --put <file|->                          写入模型综述（五格/任务题名）；闸门全过才落盘并重建——长度超目标两倍内宽容收下（卡片折叠），超两倍才拒
   convledger summarise --missing                               还缺综述的块与主线任务
   convledger phases [--json]                                    阶段表：模型划的连续步区间、六格说明、引用的文档章节
   convledger phases --put <file|->                              写阶段表（边界/覆盖/锚点/引用全过才落盘并重建；--docs-root 覆盖扫描根）
@@ -1550,7 +1550,7 @@ function main() {
     if (t.warnings.length) {
       out('\n警告（改派活方式前先消掉）：\n');
       for (const w of t.warnings) out(`  [${w.level}] ${w.host}：${w.text}\n`);
-      out('  依据命令手册「派活入口必须先核实」一节，别凭印象写工具名。\n');
+      out('  依据 tool/HOSTS.md「派活入口必须先核实」一节，别凭印象写工具名。\n');
     }
     out(`\n覆盖文件：${t.file || '无（用默认表）'}\n  写 ${capsFile(root)} 即可改，不用动代码；改哪家写哪家，没写的继续用默认。\n`);
     out(`通道共五档：${t.channels.join(' / ')}\n`);
@@ -1668,7 +1668,7 @@ function main() {
       `压缩对照：源日志里与该次事件同刻（±120s）的 compact_boundary ${postReal.length} 次（PostCompact 留痕共 ${post.length} 行）${Object.keys(trig).length ? `；trigger ${Object.entries(trig).map(([k, v]) => `${k}=${v}`).join(' ')}` : ''}`,
       `注入：${inj.length ? `${inj.length} 次（${Object.entries(inj.reduce((a, r) => { const k = String(r.origin || 'legacy'); a[k] = (a[k] || 0) + 1; return a; }, {})).map(([k, v]) => `${k}=${v}`).join(' ')}），最近 ${inj[inj.length - 1].ts.slice(0, 19).replace('T', ' ')} ${inj[inj.length - 1].tokens} tok / ${inj[inj.length - 1].ms}ms` : '还没有一次真注入被留痕（PostCompact 未被观测＝宿主没发这个事件，或压缩还没发生）'}`,
       // 「脚本返回了 additionalContext」和「模型看见了这段话」是两件事，判定不许用前者冒充后者。
-      // 后者要第三方证据：2026-10-27 10:15 一个全新会话把注入的 brief 逐字复述了出来（会话 b10b1769）；
+      // 后者要第三方证据：2026-10-27 10:15 一个全新会话把注入的 brief 逐字复述了出来（会话 demo0001）；
       // 而 10:07:59 那次压缩后的新上下文里没有 PostCompact 注入的文本——同刻的 SessionStart 才是投递那一跳。
       `投递：${hostStartInj.length
         ? `SessionStart 真发并注入 ${hostStartInj.length} 次（其中 ${hostStartInj.filter((r) => r.foreign).length} 次是给新会话借读上一段账本）；2026-10-27 10:15 独立会话逐字复述过注入文本＝这一跳通；PostCompact 的注入在压缩后新上下文里没观测到`
@@ -1761,6 +1761,25 @@ ${pl}` : base;
   }
 
   if (cmd === 'claim') {
+    // --export：已证增量导回可重放的 stdin 批次（[{segment,move,topic,takeaway,evidence,author}]）。
+    // claims.json 是模型写的：结构账能从源日志重建，模型内容重建不回来——删 tool/out 前
+    // 先把这份带出去，之后 `claim --json -` 重放即原样重建（NOTES 遗留产品决定 2026-12-05 收口）。
+    if (flags.export) {
+      const all = readClaims(dir);
+      const rows = Object.entries(all)
+        .filter(([, e]) => e?.basis === 'verified')
+        .map(([segId, e]) => ({ segment: segId, move: e.moves ?? [], topic: e.topic ?? '', takeaway: e.text ?? '', evidence: e.evidence ?? [], author: e.author ?? 'model-layer' }));
+      if (!rows.length) { out('没有已证增量可导出（claims.json 不存在或没有 basis=verified 的条目）'); return; }
+      const payload = JSON.stringify(rows, null, 1);
+      if (pos[0] && pos[0] !== '-') {
+        fs.writeFileSync(pos[0], payload + '\n');
+        out(`✓ ${rows.length} 条已证增量 → ${pos[0]}`);
+        out(`  重建：convledger index <session.jsonl> --store <dir> 然后 claim --session <id> --json - < ${pos[0]}`);
+        return;
+      }
+      out(payload);
+      return;
+    }
     const items = readClaimInput(pos, flags, fail, out);
     const claims = readClaims(dir);
     const verified = {};
@@ -1961,6 +1980,7 @@ ${pl}` : base;
     // 所以在现有账本上就能校验通过——不必重建（读账本 15ms，从 23MB 源重建 1562ms）。
     const attempt = () => {
       const errors = [];
+      const lenient = [];
       const nextBlocks = { ...sums.blocks };
       const nextTasks = { ...sums.tasks };
       for (const e of bl) {
@@ -1968,6 +1988,7 @@ ${pl}` : base;
         if (!s) { errors.push(`块 ${e?.i ?? '（缺 i）'}：不存在（1–${v.steps.length}）`); continue; }
         const r = validateSummary(e, s, v.nodes, v.tasks, totals);
         if (!r.ok) { errors.push(...r.errors.map((x) => `块${s.i}: ${x}`)); continue; }
+        if (r.lenient?.length) lenient.push(...r.lenient.map((x) => `块${s.i}: ${x}`));
         nextBlocks[String(s.i)] = r.row;
       }
       for (const e of tk) {
@@ -1975,9 +1996,10 @@ ${pl}` : base;
         if (!t) { errors.push(`任务 ${e?.id ?? '（缺 id）'}：不存在`); continue; }
         const r = validateTaskTitle(e, t, v.steps, v.nodes);
         if (!r.ok) { errors.push(...r.errors.map((x) => `任务${t.id}: ${x}`)); continue; }
+        if (r.lenient?.length) lenient.push(...r.lenient.map((x) => `任务${t.id}: ${x}`));
         nextTasks[t.id] = r.row;
       }
-      return { errors, nextBlocks, nextTasks };
+      return { errors, lenient, nextBlocks, nextTasks };
     };
 
     let applied = attempt();
@@ -1998,6 +2020,10 @@ ${pl}` : base;
     }
     writeSummaries(dir, { blocks: nextBlocks, tasks: nextTasks });
     out(`✓ 综述已落盘 → ${dir}（块 ${Object.keys(nextBlocks).length}/${v.steps.length} · 主支题名 ${v.tasks.filter((t) => dominantTaskIds(v.steps).has(t.id) && nextTasks[t.id]).length}/${dominantTaskIds(v.steps).size}）`);
+    if (applied.lenient?.length) {
+      out(`  超目标长度已收下（账本存全文，卡片折叠显示，不打回重写）：`);
+      for (const l of applied.lenient) out(`  · ${l}`);
+    }
     out(`  综述 basis=model，不过六条判据；块内容一变（hash 不符）旧综述自动失效，回落成原话`);
     return;
   }
@@ -2572,7 +2598,21 @@ async function runSetup(root, flags, emit) {
       out(sc.ok ? `${sc.paths.length ? '✓' : '·'} 快捷方式：${sc.paths.length ? `删掉 ${sc.paths.join(' · ')}` : sc.reason}` : `✗ 快捷方式：${sc.reason}`);
     }
     out('');
-    out(`账本目录留着：${root.replace(/\\/g, '/')}（全是派生数据，想清掉就删这个目录）`);
+    // 账本不能一句话说成「全是派生数据」：结构可从源重建，但逐字归档在源被宿主清掉后
+    // 是唯一正文副本（store.mjs：删了才是真丢）——卸载是删除决策点，必须先点名。
+    out(`账本目录留着：${root.replace(/\\/g, '/')}`);
+    const audit = archiveAudit(root);
+    out('· 结构账本可从源日志重建；模型综述与逐字归档（store/<会话>/source.jsonl）不可重建');
+    if (!audit.ok) {
+      out('! 归档审计没跑成（store 读不了）：删目录前逐会话自查归档是否为唯一副本');
+    } else if (audit.onlyCopy.length) {
+      const ids = audit.onlyCopy.slice(0, 6).map((s) => s.id).join(' ');
+      out(`! 其中 ${audit.onlyCopy.length} 本的源日志已被宿主清掉，归档是唯一正文副本——删目录＝这些对话永久丢失，删前先备份：${ids}${audit.onlyCopy.length > 6 ? ' …' : ''}`);
+    } else if (audit.archived) {
+      out(`· 归档 ${audit.archived} 本的源日志都还在，删目录后账本可从源重新长出来`);
+    } else {
+      out('· 没有逐字归档；删目录后账本可从源日志重新长出来');
+    }
     out('hub 若还在跑：convledger map --stop');
     return;
   }

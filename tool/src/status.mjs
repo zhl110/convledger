@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { hostRows } from './setup.mjs';
 import { discover, findExe, startMenuShortcuts } from './discover.mjs';
-import { readUninstallEntries } from './registry.mjs';
+import { readUninstallEntries, readUninstallEntriesAsync } from './registry.mjs';
 import { libraryOf } from './library.mjs';
 import { skillTargets } from '../skill/install.mjs';
 import { readUserMemories, projectMemoryDir } from './memories.mjs';
@@ -452,6 +452,47 @@ function liveRegistry({ platform, now }) {
   const rows = readUninstallEntries({ platform });
   LIVE_REG = { at: now, rows };
   return rows;
+}
+
+let LIVE_REG_PENDING = null;
+/** 注册表的异步版：同一把 5 秒短缓存，execFile 不占事件循环——hub 后台通道专用。 */
+async function liveRegistryAsync({ platform, now }) {
+  if (LIVE_REG.rows && now - LIVE_REG.at < 5000) return LIVE_REG.rows;
+  if (LIVE_REG_PENDING) return LIVE_REG_PENDING;
+  LIVE_REG_PENDING = (async () => {
+    try {
+      const rows = await readUninstallEntriesAsync({ platform });
+      LIVE_REG = { at: Date.now(), rows };
+      return rows;
+    } finally { LIVE_REG_PENDING = null; }
+  })();
+  return LIVE_REG_PENDING;
+}
+
+/** agents 快照的异步版：reg/tasklist/wscript 全走 execFile，主线程可以安全地在后台算。
+ *  同步版 liveAgentSnapshot 留给一次性 CLI 路径；hub 轮询一律走这份——旧版每请求同步
+ *  spawnSync（单次实测 2.4s × 5s 轮询）把 hub 主线程堵掉一半，是看板卡顿的病根（2026-12-05）。 */
+export async function liveAgentSnapshotAsync(root, { home = os.homedir(), env = process.env, now = Date.now(), platform = process.platform, running = undefined } = {}) {
+  const [regRows, runMap] = await Promise.all([
+    liveRegistryAsync({ platform, now }),
+    running !== undefined ? Promise.resolve(running) : detectRunningHostsAsync(now),
+  ]);
+  const data = statusSnapshot(root, {
+    home, env, now, force: true, agentOnly: true, scan: 'lazy', scanTtl: 4000,
+    find: (name) => liveFind(name, { home, env, now, platform }),
+    registry: regRows,
+    // 带目标读回：快捷方式只有名字不算本体，目标被删就是卸载残留（纯 fs 读，不派进程）。
+    shortcuts: startMenuShortcuts({ env, platform, withTargets: true }),
+    running: runMap,
+  });
+  // root 就是 store 根（serveMap 的 --store；DEFAULT_STORE=out/store），不再是它的父目录。
+  return {
+    at: data.at,
+    hosts: data.hosts.map(({ sessions, built, cached, sourceFound, last, ...live }) => live),
+    discovered: data.discovered,
+    // 前台补账动态：哪家是补账工、正补谁、暂停原因——前端用它显示顶部横条与卡片角标。
+    bookkeeper: bookkeeperView(root),
+  };
 }
 
 /** 看板「本机 Agent」实时快照：每次现查装机证据与配置层证据，不读账本、不读完整快照缓存。

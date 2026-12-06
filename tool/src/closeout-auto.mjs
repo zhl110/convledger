@@ -51,6 +51,7 @@ const SUMMARY_SYSTEM = [
   `"answered":"≤${SUMMARY_ANSWERED_MAX - 15} 字：答复/结论要点","done":"≤${SUMMARY_DONE_MAX - 6} 字：实际做成什么",`,
   `"need":"≤${SUMMARY_NEED_MAX - 15} 字：我理解的用户要求（可选）","lesson":"≤${SUMMARY_LESSON_MAX - 16} 字：可复用经验（可选，没有就省略）"}]}`,
   `规则：short 只写动作短语，中文 1 字占 1 格、ASCII 占 0.55 格，例“修复后台锁”；其余每格只写一句，主语+动作+结果，不写从句；事实必须全部来自素材，编不出来就写短；不许复读用户原话当 title；每块的 i 与 segs 照抄素材。`,
+  `长度不是拒收线：各格目标值是首选尺寸，超出两倍以内也照收（卡片折叠显示），只有超过两倍才打回——所以内容写完整优先于压字数，别为了凑短丢事实。`,
 ].join('\n');
 
 const SYNC_SYSTEM = [

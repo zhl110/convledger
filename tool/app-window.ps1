@@ -19,12 +19,13 @@ public class AppWindowNative {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int command);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  public static int HideAll(uint pid) {
+  public static int HideAll(uint pid, IntPtr keep) {
     int n = 0;
     EnumWindows(delegate(IntPtr h, IntPtr l) {
       uint owner;
       GetWindowThreadProcessId(h, out owner);
       if (owner != pid) return true;
+      if (h == keep) return true;
       var name = new StringBuilder(256);
       GetClassName(h, name, name.Capacity);
       if (name.ToString() != "Chrome_WidgetWin_1") return true;
@@ -34,6 +35,11 @@ public class AppWindowNative {
       return true;
     }, IntPtr.Zero);
     return n;
+  }
+  public static long Area(IntPtr h) {
+    RECT r;
+    if (!GetWindowRect(h, out r)) return 0;
+    return (long)(r.Right - r.Left) * (long)(r.Bottom - r.Top);
   }
   public static IntPtr Find(uint pid) {
     IntPtr best = IntPtr.Zero;
@@ -133,17 +139,35 @@ try {
         Log ('ready pid=' + $candidatePid + ' elapsedMs=' + [int]$clock.Elapsed.TotalMilliseconds)
         exit 0
       }
-      # Chromium re-shows the widget before the title is ready. Hide every visible
-      # widget of this profile, not just the largest one: the 0,0 helper window
-      # would otherwise leak a white flash.
-      if ($visible) {
-        [AppWindowNative]::ShowWindow($handle, 0) | Out-Null
-        $windowStates[$handle] = 'False'
-        Log ('hide pid=' + $candidatePid + ' elapsedMs=' + [int]$clock.Elapsed.TotalMilliseconds)
-      }
-      $hidden = [AppWindowNative]::HideAll($candidatePid)
-      if ($hidden -gt 0) {
-        Log ('hide-all pid=' + $candidatePid + ' n=' + $hidden + ' elapsedMs=' + [int]$clock.Elapsed.TotalMilliseconds)
+      # Chromium re-shows the widget before the title is ready, and a 0,0 helper
+      # window would leak a white flash. Old strategy: hide EVERY visible widget,
+      # wait for the title, then re-show -- that flashed a fake window (~0.1s) and
+      # left a ~1.7s dead gap before the real UI (app-window.log: window->hide->ready).
+      # New strategy (2026-12-05): the MAIN window stays visible from the first
+      # frame -- app.html has inline first-paint styling (whole-screen boot skeleton,
+      # not a white flash), so opening gives immediate "software is open" feedback;
+      # only small helper widgets get hidden. Main-window decision by area:
+      # >= 60000px^2 (about 300x200); the 0,0 helper is tiny.
+      $isMain = [AppWindowNative]::Area($handle) -ge 60000
+      if ($isMain) {
+        if ($visible -and -not $windowStates.ContainsKey('kept' + $handle)) {
+          $windowStates['kept' + $handle] = 'True'
+          Log ('keep-main pid=' + $candidatePid + ' elapsedMs=' + [int]$clock.Elapsed.TotalMilliseconds)
+        }
+        $hidden = [AppWindowNative]::HideAll($candidatePid, $handle)
+        if ($hidden -gt 0) {
+          Log ('hide-helpers pid=' + $candidatePid + ' n=' + $hidden + ' elapsedMs=' + [int]$clock.Elapsed.TotalMilliseconds)
+        }
+      } else {
+        if ($visible) {
+          [AppWindowNative]::ShowWindow($handle, 0) | Out-Null
+          $windowStates[$handle] = 'False'
+          Log ('hide pid=' + $candidatePid + ' elapsedMs=' + [int]$clock.Elapsed.TotalMilliseconds)
+        }
+        $hidden = [AppWindowNative]::HideAll($candidatePid, [IntPtr]::Zero)
+        if ($hidden -gt 0) {
+          Log ('hide-all pid=' + $candidatePid + ' n=' + $hidden + ' elapsedMs=' + [int]$clock.Elapsed.TotalMilliseconds)
+        }
       }
     }
     Start-Sleep -Milliseconds 5

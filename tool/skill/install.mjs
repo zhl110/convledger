@@ -59,7 +59,7 @@ export function main(argv = process.argv.slice(2)) {
   //
   // 两种链接形状都要认，认错的代价是删掉别人的真本（真机踩过两次）：
   //   1) 目录自己是链接／Junction —— 只解除链接，不许顺着它删里面的文件；
-  //   2) 目录的**父级**是链接（例：~/.codex/skills -> <workspace>/agent-hub/skills）——
+  //   2) 目录的**父级**是链接（例：~/.codex/skills -> <另一个技能总仓>）——
   //      此时 dir 看上去是普通目录，其实是共享真本本身，删它等于删光所有宿主的正本。
   //      这种挂载单家卸载无从下手，只能如实拒绝，让人自己去动那一层链接。
   if (argv.includes('--remove')) {

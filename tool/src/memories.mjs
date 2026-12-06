@@ -346,7 +346,7 @@ export function userContext(root) {
   return ctx;
 }
 
-/** 证据里写的是 8 位前缀（demo0001）；完整 id 与唯一前缀都收。
+/** 证据里写的是 8 位前缀（如 demo0001）；完整 id 与唯一前缀都收。
  *  project 给了就先收窄到那个项目——跨项目上下文里两个会话可能撞前 8 位。 */
 function memberOf(ctx, sid, project = '') {
   const s = String(sid ?? '').trim();

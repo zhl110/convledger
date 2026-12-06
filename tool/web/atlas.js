@@ -356,11 +356,16 @@
   /* 一段阶段都没写过时，从第 1 步起都是"还没划阶段"，不叫尾段——尾段是已有阶段之后的那截。 */
   function tailName() { return S.tail && S.tail.whole ? '未划阶段' : '尾段'; }
 
-  /* 标题取真人原话：目标图里能把"我说的话"基本读完整，比 20 格派生标题明了。
-     原话来自账本 `say`（最长 160 字），卡面按世界坐标可容纳字数截并带省略号；
-     没有真人原话的块照旧回落 gist/mark，不替用户编话。出处由调用方另起一行标段号。 */
+  /* 已写综述的块：卡面给整理后的结论，不再挂真人原话截断。
+     用户口径：「补完综述之后，上面就不该再显示我对话的截断——应该显示这块干了什么」。
+     真人要求不丢，另起一行写在标题下面（sumWant），取综述里已有的 said/need，不另造话。
+     没综述才回落成原话截断 + 待补综述标记：描述还是得有，但要标明是原文。 */
   var ASK_MAX = { mid: 42, near: 88 };
   function askTitle(p, tier) {
+    if (p.sum) {
+      var title = stripMd(String(p.sum.title || p.sum.short || '').replace(/\s+/g, ' ').trim());
+      if (title) return { text: title, fromSay: false, fromSummary: true, cut: false };
+    }
     var say = String(p.say || '').replace(/\s+/g, ' ').trim();
     var max = ASK_MAX[tier] || 42;
     if (!say) return { text: p.gist || p.mark || '（这块内一句人话都没有）', fromSay: false, cut: false };
@@ -369,6 +374,9 @@
       fromSay: true,
       cut: say.length > max
     };
+  }
+  function sumWant(p) {
+    return p.sum ? String(p.sum.need || p.sum.said || '').replace(/\s+/g, ' ').trim() : '';
   }
 
   /* 块内逐段「做了什么」：目标图里最能说明问题的一块——一眼看到这块跑了哪些段、
@@ -428,6 +436,15 @@
     var askEl = el('div', 'mtitle', ask.text);
     if (ask.cut) askEl.title = '真人原话 ' + String(p.say).replace(/\s+/g, ' ').trim() + ' · 完整正文见 ' + p.read;
     g.appendChild(askEl);
+    // 有综述：标题是「这块干了什么」，紧跟一行真人要求（从综述 said/need 取），不再让卡面停在对话截断。
+    if (ask.fromSummary) {
+      var mwant = sumWant(p);
+      if (mwant) {
+        var mwe = el('div', 'msrc mwant', '我的要求 · ' + mwant);
+        mwe.title = '我的要求 · ' + mwant;
+        g.appendChild(mwe);
+      }
+    }
     // 出处单独占一行，不挤在标题行里：原话摘录也要标段号，回读链不能断。
     if (ask.fromSay) g.appendChild(el('div', 'msrc', '你说 · 据 ' + (p.sayFrom || p.from) + (ask.cut ? ' · 原话摘录' : '')));
     else if (p.gistFrom) g.appendChild(el('div', 'msrc', '摘要取自 ' + p.gistFrom + ' 的真人原话'));
@@ -480,7 +497,13 @@
     var askEl = el('div', 'ptitle', ask.text);
     if (ask.cut) askEl.title = '真人原话 ' + String(p.say).replace(/\s+/g, ' ').trim() + ' · 完整正文见 ' + p.read;
     g.appendChild(askEl);
-    g.appendChild(el('div', 'psolved', p.solved + (p.solvedFrom && p.solvedFrom !== 'outs' ? '（' + p.solvedFrom + ' 已证）' : '')));
+    // 同中景：有综述就把标题换成整理结论，紧跟真人要求；做成什么也用综述的 done。
+    if (ask.fromSummary) {
+      var pwant = sumWant(p);
+      if (pwant) g.appendChild(el('div', 'psrc pwant', '我的要求 · ' + pwant));
+    }
+    var solvedText = p.sum ? (p.sum.done || p.solved) : (p.solved + (p.solvedFrom && p.solvedFrom !== 'outs' ? '（' + p.solvedFrom + ' 已证）' : ''));
+    g.appendChild(el('div', 'psolved', solvedText));
 
     var meta = el('div', 'pmeta');
     if (p.phase != null) meta.appendChild(el('span', 'chip pphase', '阶段 ' + p.phase));
@@ -524,14 +547,14 @@
     var firstClaim = (p.lines || [])[0];
     var proveText = firstClaim
       ? (firstClaim.id + ' · ' + (firstClaim.text || ''))
-      : '无已证 · 标题为原文摘录，本块尚无已证结论';
+      : (ask.fromSummary ? '无已证 · 标题为模型综述整理，本块尚无已证结论' : '无已证 · 标题为原文摘录，本块尚无已证结论');
     prove.appendChild(el('span', 'pv', proveText));
     g.appendChild(prove);
 
     var ev = el('div', 'pevidence');
     ev.appendChild(el('span', 'pk', '原文依据标记'));
     var src = ask.fromSay ? (p.sayFrom || p.from || '—') : (p.gistFrom || p.sumFrom || p.from || '—');
-    ev.appendChild(el('span', 'pv', '依据 ' + src + (ask.fromSay ? ' · 真人原话' : '') + (p.pending ? ' · 原文截断' : '')));
+    ev.appendChild(el('span', 'pv', '依据 ' + src + (ask.fromSay ? ' · 真人原话' : (ask.fromSummary ? ' · 模型综述整理' : '')) + (p.pending ? ' · 原文截断' : '')));
     g.appendChild(ev);
 
     var prog = el('div', 'pprogress');

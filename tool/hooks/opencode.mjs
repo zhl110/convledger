@@ -158,7 +158,7 @@ export function closeoutForOpencode({ sid: prefix } = {}) {
 }
 
 /** 前台补账：补账工（OpenCode）自己的前台会话来取任务。插件拿到文本后用
- *  ctx.session.prompt 注入同一段可见会话，绝不 headless 代跑（命令手册）。 */
+ *  ctx.session.prompt 注入同一段可见会话，绝不 headless 代跑（RULES §19）。 */
 export function bookkeeperForOpencode({ sid: workerSid = null } = {}) {
   const task = takeBookkeeperTask(STORE, 'opencode');
   if (!task) return { skip: 'no-task' };

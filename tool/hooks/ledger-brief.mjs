@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // convledger 的 hook handler：把「压缩后第一跳」从拉取改成推送。
 // 配置挂在用户级 settings.json，所以它管**所有项目的会话**：每段会话按自己的 transcript 建账、
-// 注入自己的 brief，不按 cwd 划界。一个脚本管所有会话事件，按 hook_event_name 分派；契约见命令手册。
+// 注入自己的 brief，不按 cwd 划界。一个脚本管所有会话事件，按 hook_event_name 分派；契约见 tool/PRD-hook.md。
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -775,7 +775,7 @@ function maybeAutoSpawn(sid, cwd) {
 
 /** 前台补账：事件驱动派活。任意会话 Stop / 压缩边界把活跃欠项写成补账工队列里的 brief，
  *  **不 spawn、不调宿主 API**；补账工自己的前台会话 hook / 插件再把 brief 注入那段可见对话。
- *  命令手册：中转代理会触发风控，也用不了 OpenCode Zen 的免费额度。 */
+ *  RULES §19：中转代理会触发风控，也用不了 OpenCode Zen 的免费额度。 */
 function maybeBookkeeperDispatch(sid, cwd) {
   let d;
   try {
@@ -1153,7 +1153,7 @@ async function main() {
     } catch { /* 自检失败不影响注入 */ }
   }
   // 补账工自己的前台会话在这里接单：brief 注入当前对话，用宿主自己的登录态与额度做账。
-  // 命令手册：不另开子代理、不 detached 调宿主 CLI，避免中转代理触发平台风控。
+  // RULES §19：不另开子代理、不 detached 调宿主 CLI，避免中转代理触发平台风控。
   try {
     const bkBrief = takeBookkeeperBrief(runnerOf(sid), sid);
     if (bkBrief) text += `\n[convledger · 前台补账任务：就在本会话里完成，用你自己的额度]\n${bkBrief}\n`;

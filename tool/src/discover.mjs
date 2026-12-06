@@ -4,11 +4,11 @@
 // 与 host-caps.mjs 同一条纪律：**这里只有数据，没有 if 分支**。
 // 新增一个候选是加一行；能不能接入由 `adapted` 决定，而 adapted 的家必须在
 // hooks/install.mjs、skill/install.mjs、project.mjs 的 ADAPTERS、host-caps.mjs 里都真有实现
-// ——selftest 会逐个钉住，防止表里写着「已适配」实际接不了（那正是 命令手册 记过两次的坑）。
+// ——selftest 会逐个钉住，防止表里写着「已适配」实际接不了（那正是 HOSTS.md 记过两次的坑）。
 //
 // 未适配的家一律 `adapted: false`：列出来 + 给判据 + 标接入档位（access），通道没定档的不给按钮。
 // 登记表（单一数据源）在 agents.registry.mjs；登记表之外的家由 scanHosts 受控泛扫兜底。
-// 理由见命令手册 §3：不知道 hook 形状就写配置＝给模型发空指令。
+// 理由见 tool/PRD-agent-discovery.md §3：不知道 hook 形状就写配置＝给模型发空指令。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

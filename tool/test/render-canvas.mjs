@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import { readView } from '../src/view.mjs';
 
-const ID = 'demo0001-838b-4697-95fc-9756c7ce93eb';
+const ID = 'demo0001-0000-0000-0000-000000000001';
 const DIR = `out/store/${ID}`;
 const OUT = process.argv[2];
 if (!OUT) throw new Error('usage: node test/render-canvas.mjs <abs path to .canvas.tsx>');

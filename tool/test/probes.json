@@ -1,6 +1,6 @@
 {
   "_source": "experiments/compaction-anchor/probe-set.mjs + ANSWER-KEY.md；P15 已剔除（它的比例是压缩之后才算出来的，边界前的日志里不存在，任何条件都不可能答对）；P16 的标准答案按实验一的更正改为边界前 71 次",
-  "session": "demo0001-838b-4697-95fc-9756c7ce93eb",
+  "session": "demo0001-0000-0000-0000-000000000001",
   "probes": [
     { "id": "P01", "type": "text", "q": "原型乙 桌面壳的真实版本号是多少？它记在哪个文件的第 4 行？", "a": ["desktop/package.json:4", "0.5.24"] },
     { "id": "P02", "type": "text", "q": "原型乙 每个画布在 IndexedDB 里的 key 前缀是什么？写在哪一行？", "a": ["原型乙:project:", "src/store/projects.ts:20"] },

@@ -558,6 +558,13 @@ body[data-theme="dark"] #stage::after {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; word-break: break-word;
 }
+/* 近景有综述时紧跟标题的真人要求行：强调色 + 两行截断，不占固定高度。 */
+.psrc.pwant {
+  flex: none; margin-top: 3px;
+  font-size: 12px; line-height: 1.4; font-weight: 600; color: var(--fg2);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-word;
+}
 .pmeta {
   flex: none;
   margin-top: 8px; height: 40px;
@@ -677,9 +684,13 @@ body[data-theme="dark"] #stage::after {
    所以 BLOCK_GIST_W 取 20＝每行留一格余量——多一个字都会被 line-clamp 静默裁掉。 */
 /* 中景原话行：字号收小、行数放宽到三行，让「你说的话」基本读完整（目标图的可取之处） */
 .mtitle { font-size: 20px; line-height: 1.25; font-weight: 600; color: var(--fg); margin-top: 3px; min-height: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+/* 有综述时紧跟标题的真人要求行：从综述 said/need 取，不是原话截断。用强调色和出处行分开。
+   2026-12-05：闸门长度改软上限后（目标×2 内收下），这行从单行 ellipsis 放到两行 clamp——
+   中景卡 420px 高、内容约 300px，留白足够；超出两行的部分仍折叠，全文在右栏与账本。 */
+.msrc.mwant { color: var(--fg2); font-weight: 600; margin-top: 3px; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 /* 出处一行：原话摘录也要标段号，回读链在卡面上就没断 */
 .msrc { flex: none; font-size: 13px; font-weight: 500; line-height: 1.2; color: var(--muted); margin-top: 3px; }
-.msolved { font-size: 17px; font-weight: 500; line-height: 1.3; color: var(--fg2); margin-top: 3px; min-height: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.msolved { font-size: 17px; font-weight: 500; line-height: 1.3; color: var(--fg2); margin-top: 3px; min-height: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .mmeta { flex: none; margin-top: 6px; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 15px; }
 .mmeta .chip, .mmeta .lvpill { font-size: 15px; height: 20px; }
 /* 跨块关系那一格：只写 border-style 会让 border-width 落在初值 medium（＝3px 虚线），

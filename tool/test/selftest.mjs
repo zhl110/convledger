@@ -14,7 +14,7 @@ import { build, RULE_AUTHOR } from '../src/build.mjs';
 import { buildTrees, pickStray, pickKeep } from '../src/host-doctor.mjs';
 import { readLlm, writeLlm, clearLlm, maskKey, pickModel, pickCheapModel, classifyModel, modelPolicy, bridgeDataDir, describeNetError, saveKeyEntry, listSavedKeys, useSavedKey, removeSavedKey, ensureActiveSaved, isOmniRoute, isMagpie, isLoopbackURL, timeoutFor, chatModelIds, modelCatalog, setModel, updateKeyEntry, setModelPolicy, refreshModelCatalog, savedKeyConfig, testLlm, chat, connectionCandidates, probeEndpoints, KNOWN_ENDPOINTS } from '../src/llm.mjs';
 import { indexWindowed, rawRecords, SLICE_BYTES } from '../src/window.mjs';
-import { resolveSegments, checkAnchor, anchorChecker, renderBody, writeStore, searchLedger, syncArchive, effectiveSource, archiveState, loadLedger, freezeSource, verifyFrozen } from '../src/store.mjs';
+import { resolveSegments, checkAnchor, anchorChecker, renderBody, writeStore, searchLedger, syncArchive, effectiveSource, archiveState, archiveAudit, loadLedger, freezeSource, verifyFrozen } from '../src/store.mjs';
 import { readView, wlen, TOOLISH, NOSAY, stepsOf } from '../src/view.mjs';
 import { serveMap } from '../src/map.mjs';
 import { libraryOf, libraryCacheStats, findSession, LIVE_MIN } from '../src/library.mjs';
@@ -22,8 +22,8 @@ import { resolveCurrent, cwdFromHead, normCwd, resolveWriteTarget } from '../src
 import { associateTools, mergePending, readPending, writePending, isMaintenanceCall, prepareBatch, verifyPrepared, materialUnits } from '../src/sync.mjs';
 import { createState, validateState, validateTask, effectiveStatus, counts, dependencyCycle, applyBatch, projectView, transitionCandidate } from '../src/progress.mjs';
 import { commitBatch, readState, stateFile, writeState, projectBriefLine } from '../src/state-io.mjs';
-import { ADAPTERS, adapterForSource, detectAdapter, listSessions, project, sourceRoots } from '../src/project.mjs';
-import { CARD_TOKEN_CAP, INDEX_FIXED_TOK, INDEX_TOKENS_PER_SEGMENT, ROUTE_SHARE_CAP, CLAIM_SENTENCE_CAP, CLAIM_RESULT_CITABLE_CAP, CLAIM_TOPIC_MAX, CLAIM_TAKEAWAY_MAX, CLAIM_MARK_W, BLOCK_GIST_W, TOPIC_NAME_MAX, MAX_TOPICS_PER_SEGMENT, MIN_SEGMENTS_PER_TOPIC, NOTE_TITLE_MAX, NOTE_BODY_MAX, REQUEST_TEXT_MAX, SUMMARY_SHORT_W, SUMMARY_TITLE_MAX, SUMMARY_NEED_MAX, SUMMARY_LESSON_MAX, MEMORY_DIGEST_TOKENS, MEMORY_DIGEST_FIXED, MEMORY_DIGEST_PER_SESSION, MEMORY_READ_FIXED, MEMORY_READ_PER_ENTRY } from '../src/cost.mjs';
+import { ADAPTERS, adapterForSource, detectAdapter, listSessions, project, sourceRoots, normalizeRecords } from '../src/project.mjs';
+import { CARD_TOKEN_CAP, INDEX_FIXED_TOK, INDEX_TOKENS_PER_SEGMENT, ROUTE_SHARE_CAP, CLAIM_SENTENCE_CAP, CLAIM_RESULT_CITABLE_CAP, CLAIM_TOPIC_MAX, CLAIM_TAKEAWAY_MAX, CLAIM_MARK_W, BLOCK_GIST_W, TOPIC_NAME_MAX, MAX_TOPICS_PER_SEGMENT, MIN_SEGMENTS_PER_TOPIC, NOTE_TITLE_MAX, NOTE_BODY_MAX, REQUEST_TEXT_MAX, SUMMARY_SHORT_W, SUMMARY_TITLE_MAX, SUMMARY_NEED_MAX, SUMMARY_LESSON_MAX, SUMMARY_TASK_TITLE_MAX, SUMMARY_SOFT_MULTIPLIER, MEMORY_DIGEST_TOKENS, MEMORY_DIGEST_FIXED, MEMORY_DIGEST_PER_SESSION, MEMORY_READ_FIXED, MEMORY_READ_PER_ENTRY } from '../src/cost.mjs';
 import { validateSummary, validateTaskTitle, readSummaries, writeSummaries, blockHash } from '../src/summaries.mjs';
 import { lessonsOf } from '../src/lessons.mjs';
 import { profileDue, markProfilePrompt } from '../src/profile-auto.mjs';
@@ -34,6 +34,8 @@ import { guardsFile, putGuards, readGuards, readUserGuards, readAllGuards, match
 import { detectToolError, recordMistake, readMistakes, readAllMistakes, readSummary, readSummaryResult, setMistakeStatus, feedbackMistake, rootFixMistake, mistakesFile, summaryFile as mistakesSummaryFile, scanTranscriptErrors, scanTranscriptUserCorrections } from '../src/mistakes.mjs';
 import { runAuto, isSyncCommitted, batchCommitted } from '../src/closeout-auto.mjs';
 import { noticeFor, sourceStamp, readDeploy, writeDeploy, deployFile, upgradeLines, recordedHubPid } from '../src/upgrade.mjs';
+import { writeAppSnapshot } from '../src/refresh.mjs';
+import { createRequestLog } from '../src/request-log.mjs';
 import { installGitHook, removeGitHook, hookState, hookFile } from '../hooks/git-post-merge.mjs';
 import { sentencesOf, materials, validateClaim, factTokens, MOVES } from '../src/claims.mjs';
 import { appendNote, appendRequest, readNotes, readRequests, closeRequest, validateNote } from '../src/notes.mjs';
@@ -42,7 +44,7 @@ import { readPhases, writePhases, validatePhases, phaseHash, phaseSegs, applyPha
 import { readChapters, writeChapters, validateChapters } from '../src/chapters.mjs';
 import { scanDocs, resolveRef } from '../src/docs.mjs';
 import { briefText, briefScenes, phaseDetailText, chapterDetailText, handoffText } from '../src/brief.mjs';
-import { tok, readJsonl, sha } from '../src/lib.mjs';
+import { tok, readJsonl, sha, blocksOf } from '../src/lib.mjs';
 import { renderCard } from '../src/cards.mjs';
 import { projectsOf, projectKey } from '../src/projects.mjs';
 import { projectLive } from '../src/project-live.mjs';
@@ -82,10 +84,20 @@ process.env.CONVLEDGER_CODEX_OUT = `${os.tmpdir()}/convledger-codexout-${process
 export const CALIBRATION = (() => {
   const env = process.env.CONVLEDGER_SELFTEST_SESSION;
   if (env && fs.existsSync(env)) return env.replace(/\\/g, '/');
-  // 公开仓不随仓库带任何真人会话；自测必须显式给一个样本：
-  //   CONVLEDGER_SELFTEST_SESSION=<你的会话.jsonl> node --test test/selftest.mjs
-  // 不再从 ~/.qoder/projects 自动挑一段——那会让断言结果随本机装了什么而漂。
-  return '';
+  const win = '~/.qoder/projects/<workspace>/demo0001.jsonl';
+  if (fs.existsSync(win)) return win;
+  const root = path.join(os.homedir(), '.qoder', 'projects');
+  try {
+    const found = [];
+    for (const d of fs.readdirSync(root)) {
+      const dir = path.join(root, d);
+      if (!fs.statSync(dir).isDirectory()) continue;
+      for (const f of fs.readdirSync(dir)) if (f.endsWith('.jsonl')) found.push(path.join(dir, f));
+    }
+    found.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    if (found.length) return found[0].replace(/\\/g, '/');
+  } catch { /* 没装 Qoder 就落到下面那条断言 */ }
+  return win;
 })();
 const FILE = process.argv[2] ? process.argv[2].replace(/\\/g, '/') : CALIBRATION;
 const isCalibration = FILE === CALIBRATION;
@@ -371,6 +383,74 @@ test('a verified claim on disk is still provable, and the surfaces say so', () =
   // 是校准会话自己的事——写成硬断言后，换段会话就整片变红，红得没有信息量。
 });
 
+test('claims 导出成可重放批次：--export 的输出喂回 claim --json - 能原样重建', () => {
+  // claims.json 是模型写的，rm -rf tool/out 后从源重建不回来——导出是唯一的重建出口
+  //（NOTES 遗留产品决定 2026-12-05 收口）。夹具账本上走完整闭环：写入 → 导出 → 删 → 重放。
+  const sid = 'cccc1111-2222-3333-4444-555566667777';
+  const base = fixture('claim-export');
+  fs.mkdirSync(`${base}/src`, { recursive: true });
+  const src = `${base}/src/claim-export-0001.jsonl`;
+  // 自定义夹具而非 qoderFixtureLines：请求文本里要带一个可提取的事实 token
+  //（mod1.mjs 走 FACT_PATTERNS 的路径模式），闸门的事实校验才有抓手
+  const rec = (n, o) => ({ uuid: `u-${n}`, timestamp: new Date(Date.parse('2026-11-03T01:00:00Z') + n * 60000).toISOString(), cwd: 'D:/claim-export-proj', sessionId: sid, ...o });
+  const srcRows = [rec(0, { type: 'workspace-directories', directories: ['D:/claim-export-proj'] }), rec(1, { type: 'runtime-config', model: 'dfmodel' })];
+  let n = 2;
+  for (let i = 0; i < 4; i++) {
+    const text = `第 ${i + 1} 个真人请求：把 src/mod${i + 1}.mjs 的说明写清楚，并补一条测试。`;
+    srcRows.push(rec(n++, { type: 'user', userType: 'external', origin: { kind: 'human' }, promptId: `p${i}`, humanInput: { text, mode: 'prompt' }, message: { role: 'user', content: [{ type: 'text', text }] } }));
+    srcRows.push(rec(n++, { type: 'assistant', model: 'dfmodel', message: { role: 'assistant', content: [{ type: 'text', text: `第 ${i + 1} 项做完：src/mod${i + 1}.mjs 的说明与测试都补上了。` }] } }));
+  }
+  fs.writeFileSync(src, srcRows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const store = `${base}/store`;
+  const run = (args, input) => spawnSync(process.execPath, ['src/cli.mjs', ...args], {
+    cwd: tools, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...(input !== undefined ? { input } : {}),
+  });
+  const idx = run(['index', src, '--store', store]);
+  assert.equal(idx.status, 0, `建账失败：${idx.stdout}${idx.stderr}`);
+  const built = build(src, { storeRoot: store });
+  const ledger = built.ledger;
+  // 用闸门自己的判据造一条真能过的已证增量（takeaway 逐字取自段内句子）；
+  // 夹具的段切分下 assistant 文本可能落在下一句/下一段，所以遍历段挑第一个可行的
+  let picked = null;
+  for (const s of ledger.segments) {
+    const mm = materials(ledger, s, null);
+    const cand = mm.sentences.find((x) => tok(x.text) <= CLAIM_TAKEAWAY_MAX);
+    if (!cand) continue;
+    const topic = factTokens(cand.text).find((f) => f.length <= 8 && tok(f) <= CLAIM_TOPIC_MAX - 2);
+    if (!topic) continue;
+    picked = { seg: s, m: mm, cand, topic };
+    break;
+  }
+  assert.ok(picked, '夹具里没有能造出合法 claim 的段与句子');
+  const { seg, m, cand, topic } = picked;
+  const claim = { move: 'insight', topic, takeaway: cand.text, evidence: [cand.i] };
+  const check = validateClaim(claim, m);
+  assert.ok(check.ok, `夹具条目没过判据：${check.errors.join(' | ')}`);
+  const dir = `${store}/${ledger.sessionId}`;;
+  fs.writeFileSync(`${dir}/claims.json`, JSON.stringify({ [seg.id]: {
+    text: claim.takeaway, moves: claim.move, topic: claim.topic, evidence: claim.evidence,
+    basis: 'verified', author: 'model-layer', segmentHash: checkAnchor(ledger, seg).now,
+  } }, null, 1));
+  // 导出：格式必须就是 claim --json - 的 stdin 批次
+  const outFile = `${base}/claims-batch.json`;
+  const ex = run(['claim', '--session', ledger.sessionId, '--export', outFile, '--store', store]);
+  assert.equal(ex.status, 0, `导出失败：${ex.stdout}${ex.stderr}`);
+  const batch = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+  assert.ok(Array.isArray(batch) && batch.length === 1, '导出要是一个批次数组');
+  assert.deepEqual(Object.keys(batch[0]).sort(), ['author', 'evidence', 'move', 'segment', 'takeaway', 'topic'], '导出条目字段要与 stdin 批次一致');
+  assert.equal(batch[0].segment, seg.id);
+  assert.equal(batch[0].takeaway, claim.takeaway);
+  assert.deepEqual(batch[0].evidence, claim.evidence);
+  // 删掉再重放：这就是 rm -rf tool/out 之后的重建路径
+  fs.rmSync(`${dir}/claims.json`, { force: true });
+  const replay = run(['claim', '--session', ledger.sessionId, '--json', '-', '--store', store], JSON.stringify(batch));
+  assert.equal(replay.status, 0, `重放失败：${replay.stdout}${replay.stderr}`);
+  const after = JSON.parse(fs.readFileSync(`${dir}/claims.json`, 'utf8'));
+  assert.equal(after[seg.id]?.basis, 'verified', '重放后要恢复 verified');
+  assert.equal(after[seg.id]?.segmentHash, checkAnchor(ledger, seg).now, '重放后的锚点要与导出前一致');
+  assert.equal(after[seg.id]?.text, claim.takeaway, '重放后的内容要与导出前一致');
+});
+
 test('body retrieval applies the truncation matrix, not silent clipping', () => {
   const big = segments.filter((s) => s.toolCalls > 0).sort((a, b) => b.chars.toolResults - a.chars.toolResults)[0];
   const r = renderBody(ledger, [big]);
@@ -583,6 +663,28 @@ test('the map surface publishes structure, not bodies, and only to this machine'
   }
   const mapSrc = fs.readFileSync(new URL('../src/map.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(mapSrc, /idleTimer/, 'hub 不再按空闲时间自杀，生命周期交给托盘退出或 map --stop');
+  assert.doesNotMatch(mapSrc, /liveAgentSnapshot\(/, 'hub 主线程不许再同步调 liveAgentSnapshot——agents 走 refresh 后台缓存');
+  assert.match(mapSrc, /refresh\.getAgents\(root\)/, 'agents.json 必须走 refresh 缓存通道');
+  // 请求留痕的收敛口径：异常全记、正常采样、文件有界（2026-12-05）。独立夹具，不碰 map 的 store。
+  const logFile = `${fixture('request-log')}/hub-requests.log`;
+  const rlog = createRequestLog(logFile, { maxBytes: 2048, sampleEvery: 10 });
+  for (let i = 0; i < 100; i++) rlog(`${i} GET /poll auth=-- → pass`, { status: 200, method: 'GET' });
+  const sampled = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).length;
+  assert.ok(sampled > 0 && sampled <= 12, `正常 GET 按 1/10 采样，实际 ${sampled} 行（旧版 100 行）`);
+  rlog('POST /note auth=kc → pass', { status: 200, method: 'POST' });
+  rlog('GET /app auth=-- → 403', { status: 403, method: 'GET' });
+  const logged = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean);
+  assert.ok(logged.some((l) => l.startsWith('POST')), '写操作要全记');
+  assert.ok(logged.some((l) => l.includes('403')), '403 门禁要全记');
+  for (let i = 0; i < 60; i++) rlog(`fill-${i} ${'x'.repeat(80)}`, { status: 200, method: 'POST' });
+  assert.ok(fs.existsSync(`${logFile}.1`), '超过上限要轮转出 .1');
+  assert.ok(fs.statSync(logFile).size <= 2048 + 200, '轮转后的新文件要重新有界');
+  // 冷开断言的夹具：先把快照落盘，serveMap 起来后开屏就该吃这份现成数据
+  writeAppSnapshot(root, {
+    status: { at: '2026-12-05T00:00:00.000Z', hosts: [], lessons: [], memories: [], dims: [], recent: [], repo: 'fixture', totals: { sessions: 7, marker: 'snapshot' } },
+    sessions: { groups: [{ id: 'qoder', label: 'Qoder', count: 1, sessions: [{ id: ledger.sessionId, cwd: 'D:/fixture', lastWriteAt: '2026-12-05T00:00:00.000Z', builtAt: '2026-12-05T00:00:00.000Z' }] }], current: null, counts: { sessions: 1, skipped: 0 } },
+    revision: 'snapshot-rev-1',
+  });
   const h = await serveMap({ root, port: 8791, rebuildSec: 0 });
   const S = `/s/${ledger.sessionId}`;
   const call = (method, path, { body, headers = {}, host } = {}) => new Promise((res, rej) => {
@@ -606,6 +708,22 @@ test('the map surface publishes structure, not bodies, and only to this machine'
     assert.equal((await call('GET', '/app.js', { headers: { cookie: `hubk=${h.token}` } })).status, 200, 'cookie 里的 token 也认');
     assert.equal((await call('GET', '/app.js', { headers: { 'x-hub-key': h.token } })).status, 200, '头里的 token 也认');
     assert.equal((await call('GET', '/app?k=deadbeef')).status, 403, '错的 token 一样挡');
+    // 冷开口径（2026-12-05）：磁盘快照存在时开屏直接回快照，不派强制校准——打开就是现成画面
+    const st0 = JSON.parse((await get('/status.json')).body);
+    assert.equal(st0.refreshing, false, '磁盘快照在，开屏不许挂 refreshing（旧版每次冷开都全量重算）');
+    assert.equal(st0.totals.marker, 'snapshot', '开屏画面来自磁盘快照，不是临时重算的空壳');
+    // agents 实时通道改后台缓存（2026-12-05）：首包等真数据，TTL 内第二次回缓存且不重算
+    let aj1 = null;
+    for (let i = 0; i < 40; i++) {
+      aj1 = JSON.parse((await get('/agents.json')).body);
+      if (aj1.at) break;
+      await new Promise((r2) => setTimeout(r2, 250));
+    }
+    assert.ok(aj1 && aj1.at, `agents 通道首包要出真数据：${JSON.stringify(aj1).slice(0, 240)}`);
+    assert.ok(Array.isArray(aj1.hosts), 'agents 快照要带 hosts 数组');
+    const aj2 = JSON.parse((await get('/agents.json')).body);
+    assert.equal(aj2.at, aj1.at, '15s TTL 内第二次要回缓存，不重算（旧版单次 2.4s 同步探测）');
+    assert.equal(aj2.refreshing, false, '缓存命中不许标 refreshing');
     // 根地址是会话库（hub），画布在 /s/<id>/ 下。
     const hubPage = await get('/');
     assert.equal(hubPage.status, 200);
@@ -753,7 +871,13 @@ test('the map surface publishes structure, not bodies, and only to this machine'
     const oldStatus = await get('/status');
     assert.equal(oldStatus.status, 302, '旧状态页要跳到应用看板');
     assert.equal(oldStatus.headers.location, '/app');
-    const st = JSON.parse((await get('/status.json')).body);
+    // 冷开口径下开屏先回磁盘快照（前面的断言已验）；这里要的是真算过的状态，等到校准那一轮回来
+    let st = null;
+    for (let i = 0; i < 60; i++) {
+      st = JSON.parse((await get('/status.json')).body);
+      if (Array.isArray(st.hosts) && st.hosts.length >= 5 && st.totals?.marker !== 'snapshot') break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
     assert.ok(Array.isArray(st.hosts) && st.hosts.length >= 5, '状态要列出五家 agent');
     assert.ok(st.totals && Number.isInteger(st.totals.sessions), '状态要带账本总量');
     assert.equal(typeof st.refreshing, 'boolean', 'status.json 要带 refreshing，App 壳才知道要不要转圈');
@@ -789,14 +913,29 @@ test('the map surface publishes structure, not bodies, and only to this machine'
     assert.equal((await get('/../../etc/passwd')).status, 404, 'only the allowlisted paths are served');
 
     // ---- B3：正文按锚点现读；不进 data.json、不缓存 ----
-    const seg0 = segments[0].id;
-    const bodyRes = await get(`${S}/body?seg=${seg0}`);
+    // 夹具是「本机最新一段会话」，正文长度随会话内容变（曾因最新一段只有「在吗在吗」
+    // 三个字整段 82 字符而误报）——固定阈值 >1000 是错的口径，改成覆盖性断言：
+    // 用渲染器同款提取口径算出该段实际文本，① body 必须含第一条消息原文（渲染从
+    // 头开始，截断也保头）；② 未截断时覆盖源文本大半，截断时尾部必须带续读标记。
+    const seg0 = segments[0];
+    const srcTexts = normalizeRecords(built.ledger.runner, readJsonl(FILE))
+      .filter((r) => r.__line >= seg0.lineFrom && r.__line <= seg0.lineTo)
+      .map((r) => blocksOf(r).filter((b) => b?.type === 'text').map((b) => b.text).join('\n'))
+      .filter((t) => t.trim());
+    assert.ok(srcTexts.length, 'S01 段里要至少有一条带文本的消息');
+    const srcChars = srcTexts.join('\n').length;
+    const bodyRes = await get(`${S}/body?seg=${seg0.id}`);
     assert.equal(bodyRes.status, 200, '/body must serve the segment body');
     assert.equal(bodyRes.headers['cache-control'], 'no-store', 'a body read must never be cached');
-    assert.ok(bodyRes.body.length > 1000, 'body came back too short');
+    const flatBody = bodyRes.body.replace(/\s+/g, ' ');
+    const anchor = srcTexts[0].replace(/\s+/g, ' ').slice(0, 60);
+    assert.ok(flatBody.includes(anchor), '正文必须包含段内第一条消息原文——回读不能只回一小截');
+    const resumed = /续读：convledger body/.test(bodyRes.body);
+    assert.ok(resumed || bodyRes.body.length >= srcChars * 0.5,
+      `正文覆盖不足：源 ${srcChars} 字符渲染 ${bodyRes.body.length}，也没有续读标记`);
     assert.equal((await get(`${S}/body`)).status, 400, 'without ?seg the route must refuse, not guess');
     assert.equal((await get(`${S}/body?seg=S9999`)).status, 404);
-    assert.equal((await post(`${S}/body?seg=${seg0}`, {})).status, 405, '/body is read-only');
+    assert.equal((await post(`${S}/body?seg=${seg0.id}`, {})).status, 405, '/body is read-only');
     const longLine = bodyRes.body.split('\n').filter((l) => l.length > 80 && !l.includes('"')).sort((a, b) => b.length - a.length)[0];
     if (longLine) assert.ok(!(await get(`${S}/data.json`)).body.includes(longLine.slice(0, 60)), 'the body must not leak into the route payload');
     const rootData = await get('/data.json');
@@ -1353,6 +1492,46 @@ test('归档：画布服务过的会话即使源被清掉，正文与锚点仍�
   assert.match(body, /第一句/);
   assert.equal(searchLedger(L, '第一句').archived, true);
   assert.equal(archiveState(dir).exists, true, '源没了，归档也不许跟着消失');
+});
+
+test('归档审计：宿主清掉源日志的会话被点名，卸载不再冒充「全是派生数据」', () => {
+  const base = fixture('archive-audit');
+  fs.rmSync(base, { recursive: true, force: true });
+  fs.mkdirSync(`${base}/src`, { recursive: true });
+  const mk = (stem, n, serve = true) => {
+    const file = `${base}/src/${stem}.jsonl`;
+    const lines = [
+      JSON.stringify({ type: 'workspace-directories', directories: ['D:/fixture/audit'] }),
+      JSON.stringify({ timestamp: `2026-01-01T00:0${n}:00.000Z`, type: 'user', humanInput: true, message: { role: 'user', content: [{ type: 'text', text: `${stem} 第一句` }] } }),
+      JSON.stringify({ timestamp: `2026-01-01T00:0${n}:30.000Z`, type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '回话' }] } }),
+    ];
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    const b = build(file, { storeRoot: `${base}/store` });
+    const dir = writeStore(`${base}/store`, b);
+    if (serve) syncArchive(dir, file);   // 只有被画布服务过的会话才有归档
+    return { file, id: b.sessionId };
+  };
+  mk('audit-keep-0001-0001-0001-0001-000000000001', 1);   // 源还在：归档只是镜像
+  const lost = mk('audit-lost-0002-0002-0002-0002-000000000002', 2);   // 源将被宿主清掉：归档成唯一副本
+  mk('audit-bare-0003-0003-0003-0003-000000000003', 3, false);   // 没被画布服务过：无归档
+  fs.rmSync(lost.file);   // 运行器清掉源日志
+
+  const a = archiveAudit(`${base}/store`);
+  assert.equal(a.ok, true, '审计要跑成');
+  assert.equal(a.sessions, 3, '三本账都要数到（无 ledger.json 的目录不算）');
+  assert.equal(a.archived, 2, '有归档的只有被 syncArchive 服务过的两本');
+  assert.deepEqual(a.onlyCopy.map((s) => s.id), [lost.id], '只有源被清掉的那本要被点名');
+  assert.ok(a.onlyCopy[0].bytes > 0, '点名的会话要带归档体积');
+  fs.mkdirSync(`${base}/home`, { recursive: true });
+  const env = { ...process.env, USERPROFILE: `${base}/home`, HOME: `${base}/home` };
+  const run = (args) => spawnSync(process.execPath, ['src/cli.mjs', ...args], { cwd: tools, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env });
+  const un = run(['setup', '--uninstall', '--no-hub', '--no-shortcut', '--store', `${base}/store`]);
+  assert.equal(un.status, 0, `卸载该 exit 0：${String(un.stdout).split('\n').slice(-4).join(' / ')}`);
+  const unText = String(un.stdout);
+  assert.ok(!unText.includes('全是派生数据'), '卸载不许再冒充「全是派生数据」');
+  assert.match(unText, /唯一正文副本/, '源被清掉的会话要在卸载输出里点名');
+  assert.ok(unText.includes(lost.id), '要点名到会话 id');
+  assert.match(unText, /不可重建/, '不可重建的部分要明说');
 });
 
 test('a branch earns its level and a topic name must be a word the segment itself said', () => {
@@ -2122,10 +2301,15 @@ test('块综述层：模型归纳走四道闸门，原话截段与旧锚点都�
   assert.equal(ok.row.hash, blockHash(b, v.nodes), '落盘行的 hash 不是这一块的段锚点');
   assert.equal(ok.row.need, good.need, 'need 没被带进落盘行');
   assert.equal(ok.row.lesson, good.lesson, 'lesson 没被带进落盘行');
-  assert.ok(validateSummary({ ...good, need: '字'.repeat(SUMMARY_NEED_MAX + 1) }, b, v.nodes, tasks, totals)
-    .errors.some((e) => /need/.test(e)), `need 超过 ${SUMMARY_NEED_MAX} 字没被挡`);
-  assert.ok(validateSummary({ ...good, lesson: '字'.repeat(SUMMARY_LESSON_MAX + 1) }, b, v.nodes, tasks, totals)
-    .errors.some((e) => /lesson/.test(e)), `lesson 超过 ${SUMMARY_LESSON_MAX} 字没被挡`);
+  // ① 长度双层上限（2026-12-05 用户定）：目标值只是卡片首选尺寸——
+  //    目标×2 以内照收（lenient 报告、账本存全文、卡片 clamp 折叠），只有超过×2 才拒收重写
+  const overNeed = validateSummary({ ...good, need: '字'.repeat(SUMMARY_NEED_MAX + 1) }, b, v.nodes, tasks, totals);
+  assert.ok(overNeed.ok, `need ${SUMMARY_NEED_MAX + 1} 字（目标+1，两倍内）不该拒收——打回重写白烧 token：${overNeed.errors.join('；')}`);
+  assert.ok(overNeed.lenient?.some((e) => /need/.test(e)), '超目标长度的综述要有 lenient 报告，不然用户不知道它超了');
+  assert.ok(!validateSummary({ ...good, need: '字'.repeat(SUMMARY_NEED_MAX * 2 + 1) }, b, v.nodes, tasks, totals).ok,
+    `need 超过软上限（目标×${SUMMARY_SOFT_MULTIPLIER ?? 2}）必须拒——真失控才值得重写`);
+  assert.ok(validateSummary({ ...good, lesson: '字'.repeat(SUMMARY_LESSON_MAX * 2 + 1) }, b, v.nodes, tasks, totals)
+    .errors.some((e) => /lesson/.test(e)), `lesson 超过软上限没被挡`);
 
   // ② 反截段：整格就是把原话剪下来的一段（≥8 字）→ 拒收
   const cut = validateSummary({ ...good, said: quote.slice(0, 16) }, b, v.nodes, tasks, totals);
@@ -2134,11 +2318,15 @@ test('块综述层：模型归纳走四道闸门，原话截段与旧锚点都�
   // ③ 接地：编一个块素材里没出现过的文件名 → 拒收
   const madeUp = validateSummary({ ...good, answered: '顺手加了 summarize-extra.mjs 这个文件' }, b, v.nodes, tasks, totals);
   assert.ok(!madeUp.ok && madeUp.errors.some((e) => /找不到/.test(e)), '编出来的文件名居然过闸——综述可以编造产物');
-  // ① 字数上限：中景两行放不下的标题、远景一格放不下的 short
-  assert.ok(validateSummary({ ...good, title: '字'.repeat(SUMMARY_TITLE_MAX + 1) }, b, v.nodes, tasks, totals)
-    .errors.some((e) => /title/.test(e)), `title 超过 ${SUMMARY_TITLE_MAX} 字没被挡`);
-  assert.ok(validateSummary({ ...good, short: '一二三四五六七八' }, b, v.nodes, tasks, totals)
-    .errors.some((e) => /short/.test(e)), `short 超过 ${SUMMARY_SHORT_W} 格没被挡`);
+  // ① 字数双层上限：目标+1 与两倍内都收下（卡片折叠），超过软上限才拒
+  const overTitle = validateSummary({ ...good, title: '字'.repeat(SUMMARY_TITLE_MAX + 1) }, b, v.nodes, tasks, totals);
+  assert.ok(overTitle.ok, `title ${SUMMARY_TITLE_MAX + 1} 字（目标+1）不该拒收：${overTitle.errors.join('；')}`);
+  assert.ok(validateSummary({ ...good, title: '字'.repeat(SUMMARY_TITLE_MAX * 2 + 1) }, b, v.nodes, tasks, totals)
+    .errors.some((e) => /title/.test(e)), `title 超过软上限 ${SUMMARY_TITLE_MAX * 2} 字没被挡`);
+  assert.ok(validateSummary({ ...good, short: '一二三四五六七八' }, b, v.nodes, tasks, totals).ok,
+    'short 目标+1 格（8 格 > 7）不该拒收——远景 gist 有 clamp 兑底');
+  assert.ok(validateSummary({ ...good, short: '一二三四五六七八九十一二三四五' }, b, v.nodes, tasks, totals)
+    .errors.some((e) => /short/.test(e)), `short 超过软上限 ${SUMMARY_SHORT_W * 2} 格没被挡`);
   assert.ok(validateSummary({ ...good, answered: '' }, b, v.nodes, tasks, totals)
     .errors.some((e) => /answered 为空/.test(e)), '空着「我回的」也能过闸');
   // ④ 锚点：段列表变了 / 段锚点 hash 变了 → 拒收（旧综述不许贴到新块上）
@@ -2160,6 +2348,11 @@ test('块综述层：模型归纳走四道闸门，原话截段与旧锚点都�
   }
   assert.ok(!validateTaskTitle({ title: '把块右栏补上 missing-widget.mjs' }, t, blocks, v.nodes).ok,
     '任务题名里编的文件名过闸了');
+  const tLong = validateTaskTitle({ title: '把块右栏的组件清单补齐并同步说明文档与示例' }, t, blocks, v.nodes);
+  assert.ok(tLong.ok, `任务题名目标+2 字（20 ≤ 18×2）不该拒收：${tLong.errors.join('；')}`);
+  assert.ok(tLong.lenient?.length, '超目标的任务题名要有 lenient 报告');
+  assert.ok(!validateTaskTitle({ title: '字'.repeat(SUMMARY_TASK_TITLE_MAX * 2 + 1) }, t, blocks, v.nodes).ok,
+    '任务题名超过软上限没被挡');
 
   // 消费侧：表里的综述必须原样进 payload（gist/mark/sum），别的块不许借用
   writeSummaries(dir, { blocks: { [String(b.i)]: ok.row }, tasks: { [t.id]: tOk.row } });
@@ -2922,6 +3115,8 @@ test('快捷方式的 PowerShell 正文：括号成对，失败要说人话', ()
   // 单实例：应用窗用专用 profile，并且开窗前先找已有窗口聚焦
   const setupSrc = fs.readFileSync(new URL('../src/setup.mjs', import.meta.url), 'utf8');
   assert.match(setupSrc, /--user-data-dir=/, '应用窗要用独立 profile');
+  assert.match(setupSrc, /SystemDrive: process\.env\.SystemDrive \|\| 'C:'/, '派生进程的环境保底必须补 SystemDrive——缺了 shell32 会把字面量 %SystemDrive% 缓存树相对 CWD 写盘（实跑复现过：upgrade 刷快捷方式在仓库根留垃圾树）');
+  assert.ok((setupSrc.match(/env: childEnv\(\)/g) || []).length >= 2, '建/撤快捷方式两处 PowerShell 都要用保底环境，不能只修一处');
   assert.match(setupSrc, /--no-first-run/, '应用窗要关掉浏览器首次启动向导，否则 Edge 会往桌面塞 Microsoft Edge 快捷方式');
   assert.match(setupSrc, /--no-default-browser-check/, '应用窗不要再弹默认浏览器检查');
   assert.match(setupSrc, /focusAppWindow/, '第二次启动要先聚焦已有窗口');
@@ -3048,7 +3243,7 @@ test('D1.6：画像/功能读取失败不渲染为空成功', () => {
   assert.match(mapSrc, /warnings = userGuardDoc\.corrupt/, '永久错题表损坏要在画像响应里如实提示');
 });
 
-test('桌面启动空框：Windows 隐藏守护就绪后再显示', () => {
+test('桌面启动空框：主窗首帧即见（骨架顶上），辅助窗隐藏兜底，就绪后再定位前台', () => {
   const setup = fs.readFileSync(new URL('../src/setup.mjs', import.meta.url), 'utf8');
   const cli = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
   const helper = fs.readFileSync(new URL('../app-window.ps1', import.meta.url), 'utf8');
@@ -3071,7 +3266,9 @@ test('桌面启动空框：Windows 隐藏守护就绪后再显示', () => {
   assert.match(helper, /GetWindowRect\(h, out r\)[\s\S]*area <= bestArea[\s\S]*best = h/, 'Chromium 同进程有多个 widget 句柄时必须选最大应用窗，不能误守隐藏占位窗');
   assert.match(helper, /if \(\$process\.HasExited -and \(\$i % 100\) -eq 0\)/, '启动 PID 的隐藏检查必须先于昂贵的 profile 扫描，避免抢显空窗');
   assert.match(helper, /for \(\$i = 0; \$i -lt 3000; \$i\+\+\)[\s\S]*Start-Sleep -Milliseconds 5/, '守护以 5ms 轮询，Chromium 抢显的白闪要在一帧内收回');
-  assert.match(helper, /public static int HideAll\(uint pid\)[\s\S]*Chrome_WidgetWin_1[\s\S]*IsWindowVisible\(h\)[\s\S]*ShowWindow\(h, 0\)/, '同 profile 的所有可见 widget 都要藏，不能漏掉 0,0 辅助窗');
+  assert.match(helper, /public static int HideAll\(uint pid, IntPtr keep\)[\s\S]*h == keep[\s\S]*Chrome_WidgetWin_1[\s\S]*IsWindowVisible\(h\)[\s\S]*ShowWindow\(h, 0\)/, '辅助 widget 全部要藏（keep 除外），不能漏掉 0,0 白闪窗');
+  assert.match(helper, /Area\(\$handle\) -ge 60000/, '主窗按面积判定（≈300x200），Chromium 的 0,0 辅助小窗不算主窗');
+  assert.match(helper, /\$isMain\) \{[\s\S]*keep-main/, '主窗首帧即保持可见：app.html 有内联骨架底色，先给「软件已打开」的反馈——不再先藏再显（旧策略闪一次假窗口 + ~1.7s 空窗）');
   assert.doesNotMatch(helper, /ShowWindow\(\$lastHandle, 9\)/, '超时不能把尚未就绪的隐藏窗强行显示成空框');
   assert.match(helper, /\$candidatePids = @\(\$profilePids\) \+ @\(\[uint32\]\$process\.Id\)/, '启动桩进程退出后仍能接管同 profile 的热窗');
   assert.match(helper, /\$browserArgs = @\(\s*"--app=\$url"\s*"--user-data-dir=\$profile"/, '浏览器参数必须是多个独立数组项，不能靠字符串拼接被 PowerShell 合并');
@@ -3082,7 +3279,7 @@ test('桌面启动空框：Windows 隐藏守护就绪后再显示', () => {
   assert.match(html, /<title>正在打开 Convledger<\/title>/, 'HTML 初始标题不能冒充应用壳就绪');
   assert.match(html, /window\.addEventListener\('load'[\s\S]*setTimeout\(function \(\)[\s\S]*setTimeout\(function \(\) \{ document\.title = 'Convledger';/, '启动骨架载入并跨过绘制间隔后才发出桌面就绪标题');
   assert.doesNotMatch(appJs, /document\.title = DOC_TITLE/, '数据加载和视图切换不能提前发出桌面就绪标题');
-  assert.match(helper, /IsWindowVisible\(\$handle\)[\s\S]*ShowWindow\(\$handle, 0\)/, 'Chromium 抢显后必须在首帧前再次隐藏');
+  assert.match(helper, /else \{[\s\S]*IsWindowVisible\(\$handle\)[\s\S]*ShowWindow\(\$handle, 0\)/, '非主窗（辅助小窗）抢显后仍要立即隐藏');
   assert.doesNotMatch(helper, /--window-position/, '普通启动不传离屏坐标，保留 profile 的位置与尺寸记忆');
   assert.ok(/^[\x00-\x7F]*$/.test(helper), '开窗守护保持纯 ASCII；PowerShell 5.1 无 BOM 时会把中文注释读成乱码并解析失败');
   assert.match(helper, /Log \('spawn-begin rawArgc='[\s\S]*Log \('spawn-return pid='/, '启动日志要能量出进程创建返回是否晚于原生窗出现');
@@ -3119,7 +3316,10 @@ test('秒开恢复：守卫读 totals、v1 不清空迁移、恢复上次 view�
   assert.match(js, /var OLD_SNAP_KEY = 'cl:snap:v1'/, 'v1 快照要能接着用');
   assert.doesNotMatch(js, /removeItem\(OLD_SNAP_KEY/, '迁移不清空用户 localStorage');
   assert.match(js, /SNAP_VIEW = VIEW_TITLE\[snap\.view\]/, '恢复上次看的页面');
-  assert.match(js, /showUpdating\('正在更新面板…'\)/, '恢复后顶部给出静默更新提示');
+  // 2026-12-05 起：冷开吃磁盘快照、不强制校准，恢复快照不再无条件挂更新条——
+  // 更新条只由服务端真 refreshing 状态（paintUpdating）驱动，打开就是现成画面。
+  assert.match(js, /var show = !!\(\(st && st\.refreshing\)/, '更新条只看服务端真 refreshing 状态，不再无条件先挂');
+  assert.doesNotMatch(js, /paintSnap\(\)\)[\s\S]{0,200}showUpdating\('正在更新面板…'\)/, '快照恢复不许无条件挂「正在更新面板」——打开不该先吓一下');
   assert.match(js, /后台更新失败 · 显示上次数据/, '后台失败保留旧画面');
   assert.match(js, /String\(LAST\.st\.at\) === String\(out\[0\]\.at\)/, '同一时刻不重复 render 闪屏');
 });
@@ -3215,8 +3415,12 @@ test('模型配置页：精简文案、状态总览与模型折叠', () => {
   assert.doesNotMatch(html, /贴过的 key 都记在这台机器/, '长解释文字不该再占首屏');
   assert.doesNotMatch(html, /贴一个 API key，工具自己认出它属于哪家/, '表单长提示要压缩');
   assert.match(css, /\.llmstatus \{/, '状态条样式存在');
-  assert.match(css, /#view-settings:not\(\[hidden\]\) \{ max-width: 860px; display: grid; gap: 12px; \}/, '设置页改为紧凑网格');
-  assert.match(css, /\.llmkeys \.kgroups \{ display: grid; grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/, '模型三组平铺，窄屏再单列');
+  assert.match(css, /#view-settings:not\(\[hidden\]\) \{ max-width: 860px; display: grid; gap: 14px; \}/, '设置页改为紧凑网格');
+  // 2026-12-05 重排：模型三组不再平铺三列——「当前使用」默认展开，「可用 / 当前不用」折叠为计数行
+  assert.doesNotMatch(css, /kgroups \{ display: grid; grid-template-columns: repeat\(3/, '模型三组不再平铺三列——折叠列表省掉默认展开的视觉噪音');
+  assert.match(css, /\.llmkeys \.kgfold > summary \{ list-style: none; cursor: pointer; \}/, '可用/当前不用折叠为计数行（当前使用默认展开）');
+  assert.match(css, /\.btn-primary \{/, '主操作唯一实心按钮（接上），次操作与破坏性操作分层');
+  assert.match(css, /\.llmstatus \{\n  display: grid; grid-template-columns: minmax\(0, 1fr\) auto;/, '状态总览 hero 化：左主状态右指标');
   assert.match(js, /function renderLlmStatus\(d\)/, '状态条由 llm.json 渲染');
   assert.match(js, /lastCloseout/, '状态条要显示后台补账是否跑过');
   assert.match(js, /last\.endpoint/, '最近调用要显示实际接口');
@@ -3252,6 +3456,15 @@ test('地图卡片 v3：三档递进、近景四行原话标题、块内逐段�
   // 两张目标图的可取之处：原话基本完整 + 块内逐段「做了什么」，只加不替换
   assert.match(js, /function askTitle\(p, tier\)/, '标题要能优先取真人原话');
   assert.match(js, /var ASK_MAX = \{ mid: 42, near: 88 \}/, '原话按档限宽，不静默裁字');
+  // 补完综述后卡面必须换成整理结论，不许再停在对话截断（用户 2026-12-03 反馈）。
+  assert.match(js, /if \(p\.sum\) \{[\s\S]{0,220}p\.sum\.title \|\| p\.sum\.short/, '有综述时标题取综述 title，不是原话截断');
+  assert.match(js, /fromSay: false, fromSummary: true/, '综述标题要带 fromSummary 标记，出处行才不误标真人原话');
+  assert.match(js, /function sumWant\(p\)/, '要有「我的要求」行，从综述 said/need 取');
+  assert.match(js, /el\('div', 'msrc mwant', '我的要求 · ' \+ mwant\)/, '中景标题下补「我的要求」行');
+  assert.match(js, /g\.appendChild\(el\('div', 'psrc pwant', '我的要求 · ' \+ pwant\)\)/, '近景标题下补「我的要求」行');
+  assert.match(js, /var solvedText = p\.sum \? \(p\.sum\.done \|\| p\.solved\)/, '有综述时近景「做成什么」用综述 done');
+  assert.match(css, /\.msrc\.mwant \{/, '中景「我的要求」行要有样式');
+  assert.match(css, /\.psrc\.pwant \{/, '近景「我的要求」行要有样式');
   assert.match(js, /function buildSegs\(p, limit\)/, '要有块内逐段条目渲染');
   assert.match(js, /g\.appendChild\(buildSegs\(p, 2\)\)/, '中景给两条逐段条目');
   assert.match(js, /g\.appendChild\(buildSegs\(p, 3\)\)/, '近景给三条逐段条目');
@@ -3267,8 +3480,8 @@ test('地图卡片 v3：三档递进、近景四行原话标题、块内逐段�
   assert.match(css, /motion-ui-press-tilt-001/, '按压倾斜有素材来源署名');
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/, '卡片动效有降级');
   const html = fs.readFileSync(new URL('../web/atlas.html', import.meta.url), 'utf8');
-  assert.match(html, /href="\/atlas\.css\?v=12"/, 'atlas.css 要破缓存');
-  assert.match(html, /src="\/atlas\.js\?v=11"/, 'atlas.js 要破缓存');
+  assert.match(html, /href="\/atlas\.css\?v=15"/, 'atlas.css 要破缓存');
+  assert.match(html, /src="\/atlas\.js\?v=13"/, 'atlas.js 要破缓存');
   assert.match(css, /#world\[data-tier="glyph"\] \.tf \.fstep b \{ font-size: 32px; \}/, 'glyph 的 05 降到 32px');
   assert.match(css, /#world\[data-tier="glyph"\] \.tf \.fstep i \{ display: inline; font-size: 32px/, 'glyph 的「步」提到 32px');
   assert.match(css, /\.p \.fstep\.stepbadge b, \.p \.fstep\.stepbadge i \{ color: var\(--bg\); \}/,
@@ -3421,6 +3634,9 @@ test('新用户首跑：setup 一次就能用，卸载撤得干净', () => {
   assert.ok(!fs.existsSync(skillFile), '卸载要撤掉自己写的 Skill');
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(`${qoder}/settings.json`, 'utf8')).hooks || {}), [], '卸载要把四个事件都摘掉');
   assert.ok(fs.existsSync(`${store}/${sid}/ledger.json`), '账本是派生数据，卸载不许动它');
+  const unText = String(un.stdout);
+  assert.ok(!unText.includes('全是派生数据'), '卸载不许再冒充「全是派生数据」');
+  assert.match(unText, /可从源日志重新长出来/, '没有归档时要如实说结构可重建');
 });
 
 // 用法行是唯一不需要会话的命令：'--help' 落在 argv[0] 曾被当成命令名，多会话 store 下
@@ -3952,6 +4168,23 @@ test('OpenCode 插件按 V2 形状：Plugin.define + session.hook("compaction") 
   assert.match(inst, /plugin\/convledger\.js/, '安装时要清掉旧的 V1 单数目录插件');
 });
 
+// 宿主档案是单一事实来源：接了谁就必须有谁那页；状态只许三种口径，别写“已适配”。
+test('宿主档案 HOSTS.md：每个来源各有一页，状态分层，RULES 指向它', () => {
+  const doc = fs.readFileSync(new URL('../HOSTS.md', import.meta.url), 'utf8');
+  const heading = { qoder: '## Qoder', 'qoder-cn': '## Qoder CN', 'claude-code': '## Claude Code', workbuddy: '## WorkBuddy', opencode: '## OpenCode', codex: '## Codex' };
+  for (const a of ADAPTERS) {
+    assert.ok(heading[a.id], `新来源 ${a.id} 还没在 HOSTS.md 建档：先加一节再提交`);
+    assert.ok(doc.includes(heading[a.id]), `HOSTS.md 缺「${a.id}」这一页`);
+  }
+  for (const s of doc.split(/^## /m).slice(1)) {
+    if (!/^- \*\*状态\*\*/m.test(s)) continue;
+    assert.match(s, /(已验证|部分验证|未实测)/, '每页都必须给状态分层（已验证/部分验证/未实测）');
+  }
+  assert.ok(!/状态\*\*：\s*已适配/.test(doc), '状态不许笼统写「已适配」');
+  const rules = fs.readFileSync(new URL('../../RULES.md', import.meta.url), 'utf8');
+  assert.match(rules, /tool\/HOSTS\.md/, 'RULES 第 7 条要指向 HOSTS.md，否则没人会回来更新');
+});
+
 test('hook 认第三个 runner：transcript_path 只在已知根目录下才算数，注册形状按宿主方言', () => {
   const base = fixture('wb-hook');
   fs.rmSync(base, { recursive: true, force: true });
@@ -4392,7 +4625,7 @@ test('/sessions.json 是只读清单；/open 与前缀地址都只跳规范地�
 });
 
 // 项目层：归组只认 cwd 整串相等。大小写和尾斜杠是同一段路径的不同拼写（normCwd 合并），
-// 但父子目录是两个项目——前缀推断会把 <workspace> 下所有子项目吞成一个「大项目」。
+// 但父子目录是两个项目——前缀推断会把 /home/user/proj 下所有子项目吞成一个「大项目」。
 test('项目层：cwd 整串相等才同组，无 cwd 只进未归组，键跨运行稳定', () => {
   const base = fixture('projects');
   fs.rmSync(base, { recursive: true, force: true });
@@ -5645,7 +5878,7 @@ test('项目读模型：字段状态、建议计数与 CLI 投影同源，来源
   assert.match(detail, /目标 缺失/);
   assert.match(detail, /convledger lines 7-7 --session contractsession0001/);
 
-  const sourceKey = 'p-123456789abc';
+  const sourceKey = 'demo-source-project';
   fs.mkdirSync(path.dirname(stateFile(root, sourceKey)), { recursive: true });
   fs.writeFileSync(`${repo}/RULES.md`, '# 规则\n\n## 3. 先计划\n\n先出计划。\n');
   const sourceContext = {
@@ -6347,7 +6580,7 @@ test('Stop 前台补账派活：任意会话 Stop 都派给补账工，目标是
     // 派活只写补账工队列：不 detached、不占用当前对话，也不起 llm.json 后台循环
     assert.ok(actions().some((x) => x.action === 'bk-queued' && x.host === 'opencode' && x.target === SELF.slice(0, 8)),
       '派活要留痕：补账工 opencode、目标是当前这段');
-    assert.ok(!actions().some((x) => x.action === 'bk-spawn'), '命令手册：前台补账不许 detached 拉起宿主 CLI');
+    assert.ok(!actions().some((x) => x.action === 'bk-spawn'), 'RULES §19：前台补账不许 detached 拉起宿主 CLI');
     assert.ok(!actions().some((x) => x.action === 'closeout-spawn'), '前台补账不起 llm.json 后台循环');
     const queued = JSON.parse(fs.readFileSync(queueFile(store, 'opencode'), 'utf8'));
     assert.equal(queued.sid, SELF, 'brief 进补账工自己的队列，由前台会话接单');
@@ -6385,7 +6618,7 @@ test('前台补账派活器：无补账工不派、暂停中跳过、额度恢�
   assert.equal(ok.dispatched, true, '活跃欠项会话该派给补账工');
   assert.equal(ok.host, 'opencode');
   assert.equal(readBookkeeperState(store).state, 'queued', '派活只入队，等补账工前台会话接单');
-  assert.ok(fs.existsSync(queueFile(store, 'opencode')), '命令手册：brief 落队列，不是 detached 进程');
+  assert.ok(fs.existsSync(queueFile(store, 'opencode')), 'RULES §19：brief 落队列，不是 detached 进程');
   // 同批去重
   const again = bookkeeperDispatch({ storeRoot: store, sid: 'sess00000001', runner: 'workbuddy', prefs: withHost, now });
   assert.equal(again.skip, 'bk-already-dispatched', '同批欠项不重复派');
@@ -6407,7 +6640,7 @@ test('前台补账前台会话队列：入队→接单→收口，brief 不 spaw
   const task = { host: 'opencode', sid: 'sess00000009', sid8: 'sess0000', targetRunner: 'workbuddy',
     brief: '[convledger · 前台补账] 用你自己额度补 sess0000', fingerprint: 'fp', items: 2, at: new Date().toISOString() };
   try {
-    // 命令手册：不许 headless / 中转代理，只能注入补账工自己的前台会话
+    // RULES §19：不许 headless / 中转代理，只能注入补账工自己的前台会话
     assert.ok(!fs.existsSync(path.join(tools, 'bin', 'bookkeeper-run.mjs')), 'headless 补账执行器必须删除');
     const hookSrc = fs.readFileSync(path.join(tools, 'hooks', 'ledger-brief.mjs'), 'utf8');
     assert.doesNotMatch(hookSrc, /spawn\(process\.execPath, \[runner/, 'hook 不许 detached 拉补账执行器');
@@ -6450,7 +6683,7 @@ test('常驻补账会话：登记复用/钉住/清除，定时器主动取单不
   const store = `${base}/store`;
   fs.mkdirSync(store, { recursive: true });
   try {
-    // 静默认证：插件定时器主动注入，仍是 OpenCode 自己的前台会话（命令手册 不许 headless）
+    // 静默认证：插件定时器主动注入，仍是 OpenCode 自己的前台会话（RULES §19 不许 headless）
     const pluginSrc = fs.readFileSync(path.join(tools, 'hooks', 'opencode-plugin.js'), 'utf8');
     assert.match(pluginSrc, /setInterval\(\(\) => \{ void pollBookkeeper\(\)/, '插件要起定时器主动轮询补账队列');
     assert.match(pluginSrc, /ctx\.session\.prompt\(\{ sessionID: worker, text: bk, delivery: 'queue' \}\)/, '定时器走 ctx.session.prompt 注入常驻会话');
@@ -7440,12 +7673,22 @@ test('派活能力表全表契约：出处与真机证据齐全，证伪入口�
   assert.ok(t.rows.find((r) => r.host === 'qoder').evidence, '每家都要能在 CLI 查到出处');
   fs.rmSync(base, { recursive: true, force: true });
 
+  // 文档与代码互钉：复盘、反模式、纪律任何一处被删掉，这条就红。
+  const hosts = fs.readFileSync(new URL('../HOSTS.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(hosts, /五家的脾气/, 'HOSTS.md 要留横向对照表');
+  assert.match(hosts, /派活入口必须先核实/, 'HOSTS.md 要留踩坑复盘与铁律');
+  const anti = fs.readFileSync(new URL('../ANTI-PATTERNS.md', import.meta.url), 'utf8');
+  assert.match(anti, /按印象写.*派活工具名/, '反模式档案要留这一类坑');
+  const rules = fs.readFileSync(new URL('../../RULES.md', import.meta.url), 'utf8');
+  assert.match(rules, /派活入口必须核实/, '工程纪律要写进 RULES');
 });
 
 test('宿主状态单一源：四处口径一致，活跃文档不许留过期结论', () => {
   // 2026-11-13 用户要求：别再从旧 CHANGELOG / 旧 PRD 里摘出「只有 Qoder 和 WorkBuddy 能用」。
+  const hosts = fs.readFileSync(new URL('../HOSTS.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const skill = fs.readFileSync(new URL('../skill/convledger/SKILL.md', import.meta.url), 'utf8');
   const changelog = fs.readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8');
+  const readRules = fs.readFileSync(new URL('../../RULES.md', import.meta.url), 'utf8');
 
   // ① 能力表的状态必须合法、与 verified 不矛盾
   for (const [host, c] of Object.entries(DEFAULT_CAPS)) {
@@ -7457,12 +7700,31 @@ test('宿主状态单一源：四处口径一致，活跃文档不许留过期�
   assert.equal(DEFAULT_CAPS.opencode.status, 'verified', 'OpenCode 已真机跑通，不许回退成未实测');
   assert.equal(DEFAULT_CAPS.codex.status, 'untested', 'Codex 没真机证据，不许写成已验证');
 
+  // ② HOSTS 一页表 / 每家节状态行 与能力表同口径
+  const keyOf = { Qoder: 'qoder', 'Qoder CN': 'qoder-cn', 'Claude Code': 'claude-code', WorkBuddy: 'workbuddy', OpenCode: 'opencode', Codex: 'codex' };
+  const tableLines = hosts.split(/\r?\n/).filter((l) => /^\| (Qoder|Qoder CN|Claude Code|WorkBuddy|OpenCode|Codex) \|/.test(l) && /已验证|部分验证|未实测/.test(l));
+  assert.equal(tableLines.length, 6, '一页表要六行状态');
+  for (const line of tableLines) {
+    const name = line.split('|')[1].trim();
+    const label = STATUS[DEFAULT_CAPS[keyOf[name]].status];
+    const cell = line.split('|').slice(-2)[0].trim();
+    assert.ok(cell.startsWith(label) || cell.startsWith(`**${label}**`), `${name} 一页表状态与能力表不一致`);
+  }
+  for (const [name, key] of Object.entries(keyOf)) {
+    const sec = hosts.split(/^## /m).find((s) => s.startsWith(`${name}\n`)) || '';
+    const m = sec.match(/^- \*\*状态\*\*：(.+)$/m);
+    assert.ok(m, `${name} 节要有状态行`);
+    assert.ok(m[1].includes(STATUS[DEFAULT_CAPS[key].status]), `${name} 节状态与能力表不一致`);
+  }
+
   // ③ 活跃文档不许再出现旧结论；CHANGELOG 历史段豁免，但必须有读法声明
-  const active = ['../../README.md', '../skill/convledger/SKILL.md'];
+  const active = ['../../README.md', '../../RULES.md', '../HOSTS.md', '../ANTI-PATTERNS.md', '../skill/convledger/SKILL.md'];
   const stale = /尚未在本机实测投递|后台派发路径待真机跑满一轮|派活链路待真机验证|(Claude Code|OpenCode)[^\n]{0,40}(未实测投递|不能用|尚未接入)/;
   for (const f of active) assert.doesNotMatch(fs.readFileSync(new URL(f, import.meta.url), 'utf8'), stale, `${f} 还留着过期的宿主状态口径`);
   assert.match(changelog, /历史条目[\s\S]{0,120}当时的结论/, 'CHANGELOG 头部要声明历史条目不是现状');
+  assert.match(readRules, /转述口径/, 'RULES 第 7 条要写清「答哪家能用时先查 caps」');
   assert.match(skill, /不是只有 Qoder 和 WorkBuddy 能用/, 'Skill 要明说四家都能用，别让 agent 照旧口径转述');
+  assert.match(hosts, /convledger caps --json/, 'HOSTS 要指向机器可读的状态源');
 
   // ④ 八家已装副本（本机有就查）关键句与正本一致
   const marker = '不是只有 Qoder 和 WorkBuddy 能用';
@@ -7540,9 +7802,14 @@ test('赞赏入口：顶栏按钮、弹窗、提示语与两张收款码全部�
 
 test('加载纪律：默认档位与文档、CLI、RULES 四处一致', () => {
   const prefs = fs.readFileSync(new URL('../src/prefs.mjs', import.meta.url), 'utf8');
+  const prd = fs.readFileSync(new URL('../PRD-load.md', import.meta.url), 'utf8');
+  const rules = fs.readFileSync(new URL('../../RULES.md', import.meta.url), 'utf8');
   const cli = fs.readFileSync(new URL('../src/cli.mjs', import.meta.url), 'utf8');
   assert.match(prefs, /autoBuild:\s*'off'/, 'prefs 默认档位必须是 off');
+  assert.match(prd, /`off`（默认/, 'PRD-load 默认档位不许写回 active');
   assert.match(cli, /buildN = flags\.all \? Infinity : 0/, 'CLI 默认只建当前这一段');
+  assert.match(rules, /## 13\. 只处理当前对话/, 'RULES §13 要在');
+  assert.match(rules, /本轮只补最近 3–4 块/, '长历史按轮补要写明单轮上限（不能只写「每轮一小段」这种没数的说法）');
 });
 
 test('长历史按片建账：首次只建尾部一片、每轮补一片、存量全量账本零回归（RULES §13）', () => {
@@ -7656,6 +7923,28 @@ test('综述落盘不再每次都重建：历史块走快路径，锚点过期�
     '重建必须在「校验落败」之后，不能又挪回开头');
 });
 
+test('项目档案不腐烂：AGENTS.md 索引的链接都在、.plan 三件套齐全、交接有断点', () => {
+  const agentsUrl = new URL('../../AGENTS.md', import.meta.url);
+  assert.ok(fs.existsSync(agentsUrl), '项目根要有 AGENTS.md 入口索引');
+  const agents = fs.readFileSync(agentsUrl, 'utf8');
+  const links = [...agents.matchAll(/\]\(([^)#]+\.md)\)/g)].map((m) => m[1]);
+  assert.ok(links.length >= 8, 'AGENTS.md 是索引，得真的把规则/计划/证据都指出来');
+  for (const rel of links) {
+    assert.ok(fs.existsSync(new URL(rel, agentsUrl)), `AGENTS.md 指向的文件不存在：${rel}`);
+  }
+  // .plan 只放索引与状态；内容权威副本在 CHANGELOG / RESULT / HOSTS
+  for (const f of ['.plan/PRD.md', '.plan/PLAN.md', '.plan/progress.md']) {
+    assert.ok(fs.existsSync(new URL(`../../${f}`, import.meta.url)), `缺 ${f}`);
+  }
+  const prog = fs.readFileSync(new URL('../../.plan/progress.md', import.meta.url), 'utf8');
+  assert.match(prog, /## 交接上下文/, 'progress 必须有交接上下文段（换人接手靠它）');
+  assert.match(prog, /\*\*断点\*\*/, '交接要写清断在哪');
+  // RULES 开头的指向不许再指回 NOTES（NOTES 是调研笔记，不承担进度）
+  const rulesHead = fs.readFileSync(new URL('../../RULES.md', import.meta.url), 'utf8').split('\n').slice(0, 8).join('\n');
+  assert.match(rulesHead, /\.plan\/progress\.md/, 'RULES 开头要指向进度与交接文件');
+  assert.doesNotMatch(rulesHead, /进度见 \[NOTES\.md\]/, 'RULES 别再让「进度见 NOTES」——那是调研笔记');
+});
+
 test('功能注册表：页面标记 ↔ 注册表一一对应（漏登记必红）', () => {
   const html = fs.readFileSync(new URL('../web/app.html', import.meta.url), 'utf8');
   const views = [...new Set([...html.matchAll(/data-view="([^"]+)"/g)].map((m) => m[1]))];
@@ -7674,7 +7963,6 @@ test('功能注册表：id 唯一、文档存在、状态枚举合法、构建�
   assert.equal(new Set(ids).size, ids.length, '功能 id 不许重复');
   for (const f of FEATURES) {
     assert.ok(f.title && f.group && f.doc, `功能 ${f.id} 缺 title/group/doc`);
-    if (/^tool\/(PRD-|HOSTS\.md|MECHANISM\.md|ANTI-PATTERNS\.md)/.test(f.doc) || f.doc === 'convledger help') continue;   // 公开仓只发代码，契约文档不随发布提供
     assert.ok(fs.existsSync(new URL(`../../${f.doc}`, import.meta.url)), `功能 ${f.id} 的文档不存在：${f.doc}`);
     assert.ok(String(f.entry || '').startsWith('/app'), `功能 ${f.id} 的 entry 要落在 App 内`);
   }
@@ -7689,9 +7977,9 @@ test('功能注册表：id 唯一、文档存在、状态枚举合法、构建�
 test('功能注册表：单项故障不连坐（error / unavailable 各自独立）', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-features-'));
   const list = [
-    { id: 'ok', title: '正常', group: '测', entry: '/app', doc: '命令手册 ', state: () => ({ on: true, detail: 'a' }) },
-    { id: 'boom', title: '抛错', group: '测', entry: '/app', doc: '命令手册 ', state: () => { throw new Error('boom'); } },
-    { id: 'gone', title: '缺模块', group: '测', entry: '/app', doc: '命令手册 ', module: 'tool/src/__no_such_module__.mjs' },
+    { id: 'ok', title: '正常', group: '测', entry: '/app', doc: 'tool/PRD-features.md', state: () => ({ on: true, detail: 'a' }) },
+    { id: 'boom', title: '抛错', group: '测', entry: '/app', doc: 'tool/PRD-features.md', state: () => { throw new Error('boom'); } },
+    { id: 'gone', title: '缺模块', group: '测', entry: '/app', doc: 'tool/PRD-features.md', module: 'tool/src/__no_such_module__.mjs' },
   ];
   const d = buildFeatures({ root, features: list });
   assert.equal(d.features.find((f) => f.id === 'ok').status, 'on');
@@ -9410,7 +9698,7 @@ test('项目上下文：估算口径稳定，生成器不含本机仓库硬编�
   assert.equal(estimateContextTokens('中文ab'), 3);
   assert.equal(estimateConservativeContextTokens('中文ab'), 4);
   const source = fs.readFileSync(fileURLToPath(new URL('../src/project-context.mjs', import.meta.url)), 'utf8');
-  assert.doesNotMatch(source, /C:[\/]Users[\/]Administrator|D:[\/]mycode/);
+  assert.doesNotMatch(source, /conversation-graph-research|Administrator/);
 });
 
 test('项目上下文：自动注入只替换为短 pointer，worker 缓存按项目失效', async () => {
@@ -10428,7 +10716,7 @@ test('资产署名：制作人与 GitHub 账号在各入口一致', () => {
   const pkg = JSON.parse(read('tool/package.json'));
   assert.equal(pkg.author?.name, '再来一杯海星酒');
   assert.equal(pkg.author?.url, 'https://github.com/zhl110');
-  assert.match(read('LICENSE.md'), /再来一杯海星酒\s*[（(]zhl110/, '许可文件的版权人要写清网名与账号');
+  assert.match(read('LICENSE.md'), /再来一杯海星酒（zhl110/, '许可文件的版权人要写清网名与账号');
   for (const p of ['tool/web/hub.html', 'tool/web/atlas.html', 'tool/web/architecture.html']) {
     assert.match(read(p), /<meta name="author"/, `${p} 缺 author meta`);
   }
@@ -11287,13 +11575,22 @@ test('RULES §17：全局生效——运行逻辑不绑死本机，后台功能�
   assert.match(hooks, /fs\.writeFileSync\(wrap,[\s\S]{0,160}\$\{process\.execPath\}[\s\S]{0,120}\$\{SCRIPT\}/,
     'codex wrapper 必须按运行时路径生成');
   // 3. 后台功能前台必须可见：模型目录刷新 + 便宜模型策略 + 弃用，三样都能在页面读到。
+  //    2026-12-05 设置页重排把旧的「后台模型策略」整行拆成 hero 组件，断言跟着钉住新组件。
   const app = src('../web/app.js');
   const map = src('../src/map.mjs');
   assert.match(map, /refreshCatalog/, 'hub 要提供模型目录刷新入口');
   assert.match(map, /catalogRefreshedAt/, 'hub 要返回目录刷新时间');
   assert.match(map, /modelGone/, 'hub 要返回当前模型是否已下线');
   assert.match(app, /refreshCatalog/, '页面要能触发模型目录刷新');
-  assert.match(app, /后台模型策略/, '总览区要显示后台模型策略');
+  // 便宜模型策略：hero 徽章 + 后台实际模型 + 策略标签 + tooltip 里的排除旗舰说明
+  assert.match(app, /ovbadge/, '总览要有后台状态徽章（已接入 / 已停止）');
+  assert.match(app, /backgroundModel/, '总览要显示后台实际在用的模型');
+  assert.match(app, /已显式恢复|免费或低价/, '总览要标出当前模型是显式恢复还是免费低价');
+  assert.match(app, /默认排除 Pro \/ Ultra \/ Max \/ K3 等旗舰/, 'tooltip 要说清便宜模型策略排除了旗舰');
+  // 弃用 / 下线：当前模型下线时徽章显示「后台已停止」，tooltip 说明弃用模型先剔掉、不降级
+  assert.match(app, /d\.modelGone/, '页面要读 modelGone 判断当前模型是否下线');
+  assert.match(app, /后台已停止/, '模型下线要在总览如实显示后台已停止');
+  assert.match(app, /你弃用的模型先剔掉/, 'tooltip 要说清弃用的模型会被剔除');
   // 4. 刷新是底层通用实现：按当前端点重探，不写死 Magpie / 某台机器。
   const llm = src('../src/llm.mjs');
   assert.match(llm, /export async function refreshModelCatalog/, '刷新必须是底层函数');
@@ -11489,4 +11786,6 @@ test('工作台错误页：项目错题画像——按项目过滤 + 项目级�
   assert.match(page, /\.pm-stats\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(104px,1fr\)\)/, '统计卡有自适应网格');
   assert.match(page, /@media\(max-width:640px\)\{\s*\.pm-stats\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}/, '窄屏统计卡两列');
   assert.match(page, /@media\(prefers-color-scheme:dark\)/, '保留深浅主题适配');
+  const plan = fs.readFileSync(new URL('../../.plan/PLAN-workbench-project-mistakes.md', import.meta.url), 'utf8');
+  assert.match(plan, /不改注入短包/, '计划要写明短包契约');
 });

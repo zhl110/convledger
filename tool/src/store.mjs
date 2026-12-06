@@ -76,6 +76,31 @@ export function syncArchive(dir, sourceFile) {
   return archiveState(dir);
 }
 
+/** 归档审计：哪些会话的逐字归档已经是正文的唯一副本（源日志被宿主清掉了）。
+ *  结构账本可从源重建，归档不可重建——卸载/清理前必须先点名，删了才是真丢。
+ *  ledger.json 读不动（损坏）的会话按保守处理：也算进唯一副本，宁可多警告。 */
+export function archiveAudit(root) {
+  let names = [];
+  try { names = fs.readdirSync(root).filter((n) => fs.existsSync(path.join(root, n, 'ledger.json'))); }
+  catch { return { ok: false, sessions: 0, archived: 0, onlyCopy: [] }; }
+  const onlyCopy = [];
+  let archived = 0;
+  for (const id of names) {
+    const dir = storeDir(root, id);
+    const arch = archPath(dir);
+    if (!fs.existsSync(arch)) continue;
+    archived++;
+    let sourceFile = null;
+    try { sourceFile = JSON.parse(fs.readFileSync(path.join(dir, 'ledger.json'), 'utf8')).sourceFile ?? null; } catch { sourceFile = null; }
+    if (!sourceFile || !fs.existsSync(sourceFile)) {
+      let bytes = 0;
+      try { bytes = fs.statSync(arch).size; } catch { /* stat 不出来按 0 报 */ }
+      onlyCopy.push({ id, bytes });
+    }
+  }
+  return { ok: true, sessions: names.length, archived, onlyCopy };
+}
+
 /** 回源读哪一份：源在就读源（那才是唯一真相）；源被清了才读归档，并带上 archived 让调用方如实声明。 */
 export function effectiveSource(ledger) {
   const src = String(ledger.sourceFile ?? '').replace(/\\/g, '/');

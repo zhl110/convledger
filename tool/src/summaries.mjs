@@ -14,6 +14,7 @@ import { sha, wlen } from './lib.mjs';
 import {
   SUMMARY_SHORT_W, SUMMARY_TITLE_MAX, SUMMARY_SAID_MAX, SUMMARY_ANSWERED_MAX,
   SUMMARY_DONE_MAX, SUMMARY_NEED_MAX, SUMMARY_LESSON_MAX, SUMMARY_TASK_TITLE_MAX, SUMMARY_MIN_QUOTE_OVERLAP,
+  SUMMARY_SOFT_MULTIPLIER,
 } from './cost.mjs';
 
 const FILE = 'summaries.json';
@@ -103,8 +104,26 @@ function grounded(field, name, material, errors) {
 }
 
 /** Validate one block summary. `block.segIds` is the authoritative range. */
+/** 长度双层上限（2026-12-05 用户定）：目标值是卡片首选尺寸，不是拒收线。
+ *  目标×2 以内照收（账本存全文、卡片 clamp 折叠显示），返回 lenient 供 put 输出报告；
+ *  超过×2 才拒收——那是真失控，重写才值得。其余三道闸门（反截段/接地/锚点）不放松。 */
+function lengthCheck(list, soft, errors, lenient) {
+  for (const [k, v, max, why, measure] of list) {
+    if (!v) continue;
+    const n = measure === 'wlen' ? wlen(v) : v.length;
+    const shown = measure === 'wlen' ? `${n.toFixed(1)} 格` : `${v.length} 字`;
+    const softLimit = measure === 'wlen' ? max * soft : max * soft;
+    if (n <= softLimit) {
+      if (n > max) lenient.push(`${k} ${shown}（目标 ≤${measure === 'wlen' ? max + ' 格' : max}，两倍内收下，卡片折叠显示）`);
+      continue;
+    }
+    errors.push(`${k} ${shown} > ${softLimit}${measure === 'wlen' ? ' 格' : ' 字'}（软上限＝目标 ${measure === 'wlen' ? max + ' 格' : max}×${soft}；${why}）`);
+  }
+}
+
 export function validateSummary(entry, block, nodes, tasks, totals) {
   const errors = [];
+  const lenient = [];
   const short = String(entry?.short ?? '').trim();
   const title = String(entry?.title ?? '').trim();
   const said = String(entry?.said ?? '').trim();
@@ -114,13 +133,15 @@ export function validateSummary(entry, block, nodes, tasks, totals) {
   const lesson = String(entry?.lesson ?? '').trim();
   const segs = Array.isArray(entry?.segs) ? entry.segs.map(String) : [];
 
-  if (wlen(short) > SUMMARY_SHORT_W) errors.push(`short 占 ${wlen(short).toFixed(1)} 格 > ${SUMMARY_SHORT_W}（远景那格放不下）`);
-  if (title.length > SUMMARY_TITLE_MAX) errors.push(`title ${title.length} 字 > ${SUMMARY_TITLE_MAX}（中景两行放不下）`);
-  if (said.length > SUMMARY_SAID_MAX) errors.push(`said ${said.length} 字 > ${SUMMARY_SAID_MAX}`);
-  if (answered.length > SUMMARY_ANSWERED_MAX) errors.push(`answered ${answered.length} 字 > ${SUMMARY_ANSWERED_MAX}`);
-  if (done.length > SUMMARY_DONE_MAX) errors.push(`done ${done.length} 字 > ${SUMMARY_DONE_MAX}`);
-  if (need.length > SUMMARY_NEED_MAX) errors.push(`need ${need.length} 字 > ${SUMMARY_NEED_MAX}`);
-  if (lesson.length > SUMMARY_LESSON_MAX) errors.push(`lesson ${lesson.length} 字 > ${SUMMARY_LESSON_MAX}`);
+  lengthCheck([
+    ['short', short, SUMMARY_SHORT_W, '远景那格放不下这么长', 'wlen'],
+    ['title', title, SUMMARY_TITLE_MAX, '中景标题三行也放不下这么长'],
+    ['said', said, SUMMARY_SAID_MAX, ''],
+    ['answered', answered, SUMMARY_ANSWERED_MAX, ''],
+    ['done', done, SUMMARY_DONE_MAX, ''],
+    ['need', need, SUMMARY_NEED_MAX, ''],
+    ['lesson', lesson, SUMMARY_LESSON_MAX, ''],
+  ], SUMMARY_SOFT_MULTIPLIER, errors, lenient);
   for (const [k, v] of [['short', short], ['title', title], ['said', said], ['answered', answered], ['done', done]])
     if (!v) errors.push(`${k} 为空：五格都得答一句`);
 
@@ -142,15 +163,21 @@ export function validateSummary(entry, block, nodes, tasks, totals) {
   return {
     ok: !errors.length,
     errors,
+    lenient,
     row: { segs: block.segIds.slice(), hash, short, title, said, answered, done, need: need || null, lesson: lesson || null, basis: 'model', at: new Date().toISOString() },
   };
 }
 
 export function validateTaskTitle(entry, task, blocks, nodes) {
   const errors = [];
+  const lenient = [];
   const title = String(entry?.title ?? '').trim();
   if (!title) errors.push('title 为空：任务行总得有一个名字');
-  if (title.length > SUMMARY_TASK_TITLE_MAX) errors.push(`title ${title.length} 字 > ${SUMMARY_TASK_TITLE_MAX}`);
+  if (title.length > SUMMARY_TASK_TITLE_MAX * SUMMARY_SOFT_MULTIPLIER) {
+    errors.push(`title ${title.length} 字 > ${SUMMARY_TASK_TITLE_MAX * SUMMARY_SOFT_MULTIPLIER}（软上限＝目标 ${SUMMARY_TASK_TITLE_MAX}×${SUMMARY_SOFT_MULTIPLIER}；任务行一行放不下这么长）`);
+  } else if (title.length > SUMMARY_TASK_TITLE_MAX) {
+    lenient.push(`title ${title.length} 字（目标 ≤${SUMMARY_TASK_TITLE_MAX}，两倍内收下，展示层折叠）`);
+  }
   const material = taskMaterial(task, blocks, nodes);
   const quotes = [];
   const head = nodes.find((n) => n.id === task.head);
@@ -158,5 +185,5 @@ export function validateTaskTitle(entry, task, blocks, nodes) {
   const nv = norm(title);
   if (nv.length >= SUMMARY_MIN_QUOTE_OVERLAP && quotes.some((q) => q.includes(nv))) errors.push(`title 是支头原话截段，不是题名：「${title}」`);
   grounded(title, 'title', material, errors);
-  return { ok: !errors.length, errors, row: { head: task.head, title, basis: 'model', at: new Date().toISOString() } };
+  return { ok: !errors.length, errors, lenient, row: { head: task.head, title, basis: 'model', at: new Date().toISOString() } };
 }

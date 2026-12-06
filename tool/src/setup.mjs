@@ -173,11 +173,17 @@ export function removePs() {
     + ` try{ ${body} } catch{ Write-Output ('ERR:'+($_.Exception.Message -replace '\\s+',' ')) }`;
 }
 
+/** 派生进程的环境保底：调用方环境可能缺关键变量（沙箱/精简 shell）。shell32 展开已知
+ *  文件夹（ProgramData/Start Menu 一族）要读 SystemDrive——缺了会把字面量 %SystemDrive%\...
+ *  相对 CWD 写成缓存目录（实跑复现：upgrade 刷快捷方式在仓库根留 %SystemDrive%/ 缓存树；
+ *  正常桌面环境有这个变量所以从不暴露，精简环境下每次都现） */
+const childEnv = () => ({ ...process.env, SystemDrive: process.env.SystemDrive || 'C:' });
+
 export function writeShortcuts(root) {
   if (process.platform !== 'win32') return { ok: false, paths: [], reason: '非 Windows，跳过' };
   const ps = shortcutPs(root);
   const enc = Buffer.from(ps, 'utf16le').toString('base64');
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { encoding: 'utf8', windowsHide: true });
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { encoding: 'utf8', windowsHide: true, env: childEnv() });
   if (r.error) return { ok: false, paths: [], reason: `PowerShell 起不来（${r.error.code ?? r.error.message}）` };
   const lines = String(r.stdout ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const paths = lines.filter((s) => !/^(ERR|MISS):/.test(s));
@@ -193,7 +199,7 @@ export function removeShortcuts() {
   if (process.platform !== 'win32') return { ok: false, paths: [], reason: '非 Windows，跳过' };
   const ps = removePs();
   const enc = Buffer.from(ps, 'utf16le').toString('base64');
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { encoding: 'utf8', windowsHide: true });
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { encoding: 'utf8', windowsHide: true, env: childEnv() });
   if (r.error) return { ok: false, paths: [], reason: `PowerShell 起不来（${r.error.code ?? r.error.message}）` };
   const lines = String(r.stdout ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const err = lines.find((s) => s.startsWith('ERR:'));

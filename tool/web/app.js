@@ -71,6 +71,7 @@
     usagerbmeta: document.getElementById('usagerbmeta'),
     llmstate: document.getElementById('llmstate'),
     llmstatus: document.getElementById('llmstatus'),
+    llmovmain: document.getElementById('llmovmain'),
     llmauto: document.getElementById('llmauto'),
     llmkey: document.getElementById('llmkey'),
     llmbase: document.getElementById('llmbase'),
@@ -388,7 +389,7 @@
   }
 
   // 发现：本机扫到、但还没适配器的 agent。骨架与其他卡一致（图标／状态／判据／档位／按钮），
-  // 控制项一律禁用：不知道它的 hook 形状就写配置，等于给模型发空指令（见命令手册 的踩坑复盘）。
+  // 控制项一律禁用：不知道它的 hook 形状就写配置，等于给模型发空指令（见 tool/HOSTS.md 的踩坑复盘）。
   var NOT_ADAPTED = {
     label: '暂不支持接入',
     why: '还没有会话来源与 hook 形状的适配，先只发现'
@@ -1589,24 +1590,45 @@
     });
   }
 
+  // 状态总览 hero 左半：后台能不能跑是全页权重最高的状态（补账依赖它）。
+  // 主徽章 + 当前模型大字 + 策略标签；解释靠结构与标签，不靠一段 hint（design/03-ui-design 规则 10）。
   function renderLlmStatus(d) {
     if (!EL.llmstatus) return;
-    EL.llmstatus.textContent = '';
-    var live = d.live || {};
-    var last = live.last;
-    var close = live.lastCloseout;
-    var items = [
-      ['后端', d.configured ? (d.provider || '已接') : '未接', d.configured ? 'ok' : 'bad'],
-      ['模型', d.model || '未选', ''],
-      ['自动补账', d.autoOn ? '开' : '关', d.autoOn ? 'ok' : ''],
-      ['最近测试', last ? ((last.ok ? '通了' : '失败') + ' · ' + hhmm(last.at)) : '未测', last ? (last.ok ? 'ok' : 'bad') : ''],
-      ['后台补账', close && close.at ? ((close.ok ? '已跑' : '失败') + ' · ' + hhmm(close.at)) : '未跑过', close && close.at ? (close.ok ? 'ok' : 'bad') : '']
-    ];
-    items.forEach(function (it) {
-      var row = el('span', 'sitem ' + it[2], it[0] + ' ');
-      row.appendChild(el('b', '', it[1]));
-      EL.llmstatus.appendChild(row);
-    });
+    var main = EL.llmovmain;
+    if (!main) return;
+    main.textContent = '';
+    var mp = d.policy || {};
+    var gone = !!d.modelGone;
+    var canRun = !!mp.canRun;
+    var badge, modelText, badgeTip;
+    if (!d.configured) {
+      badge = ['ovbadge bad', '还没接模型'];
+      modelText = '';
+      badgeTip = '在下方「接入新的 Key」贴一个，后台补账就能自己跑，不用借当前对话的 Agent。';
+    } else if (!canRun || gone) {
+      badge = ['ovbadge bad', '后台已停止'];
+      modelText = mp.backgroundModel || d.model || '';
+      badgeTip = '没有可用免费或低价模型就停止，不自动降级到昂贵模型；显式恢复后自动恢复。';
+    } else {
+      badge = ['ovbadge ok', '后台模型已接入'];
+      modelText = mp.backgroundModel || d.model || '';
+      badgeTip = '后台补账 / 画像默认排除 Pro / Ultra / Max / K3 等旗舰；用户显式恢复的除外。你弃用的模型先剔掉；没有合格模型就停止，不自动降级。';
+    }
+    var b = el('span', badge[0], badge[1]);
+    b.title = badgeTip;
+    main.appendChild(b);
+    if (modelText) main.appendChild(el('span', 'ovmodel', modelText));
+    var sub = el('div', 'ovsub');
+    if (d.configured && canRun && !gone) {
+      var explicit = (mp.allowedModels || []).indexOf(mp.backgroundModel) >= 0;
+      sub.appendChild(el('span', 'ovtag' + (explicit ? ' ok' : ''), explicit ? '已显式恢复' : '免费或低价'));
+      if (d.model && d.model !== mp.backgroundModel) sub.appendChild(el('span', 'ovtag', '已选 ' + d.model));
+    } else if (d.configured) {
+      sub.appendChild(el('span', 'ovtag bad', mp.reason || '没有可用免费或低价模型'));
+    }
+    if (d.provider) sub.appendChild(el('span', 'ovtag', d.provider));
+    sub.appendChild(el('span', 'ovtag' + (d.autoOn ? ' ok' : ''), d.autoOn ? '自动补账开' : '自动补账关'));
+    main.appendChild(sub);
   }
 
   function renderAutoToggle(cfg) {
@@ -1657,97 +1679,87 @@
     return s;
   }
 
-  // 设置页顶部：上次真实调用、后台补账是否在跑、上次补账结果。
+  // 设置页 hero 右半：三格指标（最近调用 / 后台补账 / 累计调用）+「调用记录」折叠。
+  // 断供、失败尝试、测试通过但后台不用、上次补账失败——有异常才展开红点，没事不占视觉。
   function renderLive(view) {
     if (!EL.llmlive) return;
     // 收的是 /llm.json 整份：live 是其中一节，目录刷新/策略字段在顶层。
     view = view || {};
     var live = view.live || view;
     EL.llmlive.textContent = '';
-    // 总览第一行：后台模型策略——底层真做了什么，前台就要看得到（RULES §17）。
-    var policy = el('div', 'lvrow');
-    var gone = !!view.modelGone;
-    var mp = view.policy || {};
-    var canRun = !!mp.canRun;
-    policy.appendChild(el('span', 'lvdot ' + (!view.configured || !canRun || gone ? 'bad' : 'ok'), ''));
-    policy.appendChild(el('span', 'lvtxt', !view.configured
-      ? '后台模型：还没接模型'
-      : canRun
-        ? '后台模型：' + mp.backgroundModel + ' · '
-          + ((mp.allowedModels || []).indexOf(mp.backgroundModel) >= 0 ? '已显式恢复' : '免费或低价')
-          + (view.model && view.model !== mp.backgroundModel ? ' · 已选 ' + view.model : '')
-        : '后台已停止：' + (mp.reason || '没有可用免费或低价模型')));
-    policy.title = '后台补账 / 画像默认排除 Pro / Ultra / Max / K3 等旗舰；用户显式恢复的除外。'
-      + '你弃用的模型先剔掉；没有合格模型就停止，不自动降级到昂贵模型。';
-    EL.llmlive.appendChild(policy);
     var last = live.last;
-    var row = el('div', 'lvrow');
-    row.appendChild(el('span', 'lvdot ' + (!last ? 'idle' : (last.ok ? 'ok' : 'bad')), ''));
-    row.appendChild(el('span', 'lvtxt', !last
-      ? '还没有真实调用记录；点任一 Key 的「测」发一条最短请求。'
-      : '最近一次调用：' + (last.ok ? '成功' : '失败') + ' · ' + hhmm(last.at) + ' · ' + fmtMs(last.ms)
-        + ' · ' + (last.purpose || '补账') + (last.model ? ' · ' + last.model : '')
-        + (last.endpoint ? ' · ' + last.endpoint : '')
-        + (last.ok ? (last.reply ? ' · “' + last.reply + '”' : '') : ' · ' + (last.error || ''))));
-    row.title = last.error || '';
-    EL.llmlive.appendChild(row);
-    if (last && last.purpose === '测试' && last.ok && last.eligible === false) {
-      var warnRow = el('div', 'lvrow');
-      warnRow.appendChild(el('span', 'lvdot bad', ''));
-      warnRow.appendChild(el('span', 'lvtxt', '测试通过的是 ' + last.model + '，后台不会用它；后台只用免费/低价模型。'));
-      warnRow.title = '显式测试可以探昂贵模型，但后台不会自动降级调用它们。想让它跑，先在模型策略里显式恢复该模型。';
-      EL.llmlive.appendChild(warnRow);
+    var lc = live.lastCloseout;
+    var grid = el('div', 'ovgrid');
+    function tile(label, cls, value, note, tip) {
+      var t = el('div', 'ovtile' + (cls ? ' ' + cls : ''));
+      t.appendChild(el('span', 'olabel', label));
+      t.appendChild(el('span', 'ovalue', value));
+      if (note) t.appendChild(el('span', 'onote', note));
+      if (tip) t.title = tip;
+      grid.appendChild(t);
     }
-    if (live.outage) {
-      var outRow = el('div', 'lvrow');
-      outRow.appendChild(el('span', 'lvdot bad', ''));
-      outRow.appendChild(el('span', 'lvtxt', '断供中：' + (live.outage.text || '所有接口与模型都调用不通')
-        + ' · 起始 ' + hhmm(live.outage.since) + ' · 最近 ' + hhmm(live.outage.at)));
-      outRow.title = live.outage.error || '';
-      EL.llmlive.appendChild(outRow);
-    }
-
-    var switched = ((last && last.attempts) || []).filter(function (a) { return !a.ok; });
-    if (switched.length) {
-      var attempts = el('div', 'lvattempts');
-      switched.slice(0, 30).forEach(function (a) {
-        var ar = el('div', 'lvrow lvattempt' + (a.withdrawn ? ' withdrawn' : ''));
-        ar.appendChild(el('span', 'lvdot bad', ''));
-        ar.appendChild(el('span', 'lvtxt', (a.withdrawn ? '已撤回 · ' : '失败 · ') + (a.endpoint || '未知接口') + ' · ' + a.model + ' · ' + (a.error || '未知原因')));
-        ar.title = a.error || '';
-        attempts.appendChild(ar);
-      });
-      EL.llmlive.appendChild(attempts);
-    }
-
-    var run = (live.running || [])[0];
-    var row2 = el('div', 'lvrow');
-    row2.appendChild(el('span', 'lvdot ' + (run ? 'ok' : 'idle'), ''));
-    var idleText = '后台补账：空闲（收尾档位按真人回合起；接了模型后由后台循环分批补）';
+    tile('最近调用', last ? (last.ok ? 'ok' : 'bad') : '',
+      last ? (last.ok ? '成功' : '失败') : '未测',
+      last ? (hhmm(last.at) + ' · ' + fmtMs(last.ms) + (last.model ? ' · ' + last.model : '')) : '点「测」发一条最短请求',
+      last ? (last.endpoint || '') : '');
+    var idleText = '收尾档位按真人回合起；接了模型后由后台循环分批补';
     if (typeof PREFS === 'object' && PREFS && PREFS.closeoutCadence) {
       var cc = { each: '每轮', every5: '每 5 轮', compact: '压缩时' }[PREFS.closeoutCadence] || PREFS.closeoutCadence;
-      idleText = '后台补账：空闲（收尾=' + cc + ' · 每个真人回合结束检查欠项，接了模型就起后台循环）';
+      idleText = '收尾=' + cc + ' · 每个真人回合结束检查欠项，接了模型就起后台循环';
     }
-    row2.appendChild(el('span', 'lvtxt', run
-      ? '后台补账：正在跑（会话 ' + run.session + '，' + run.ageSec + 's 前有进展）'
-      : idleText));
-    row2.title = '收尾档位管「什么时候起后台循环」；补账档位（缺 5 块）只在没接模型时管 Agent 老路。'
-      + '接了模型后由 closeout --auto 自己分批（最近 4 块 / 积压 1 块），与缺 5 块设置无关。';
-    EL.llmlive.appendChild(row2);
+    var run = (live.running || [])[0];
+    tile('后台补账', run ? 'busy' : '',
+      run ? '正在跑' : '空闲',
+      run ? ('会话 ' + run.session + ' · ' + run.ageSec + 's 前有进展')
+        : (lc && lc.at ? ('上次 ' + hhmm(lc.at) + ' · 写入 ' + (lc.written || 0) + ' 项' + (lc.done ? ' · 已追平' : '')) : idleText),
+      '收尾档位管「什么时候起后台循环」；补账档位（缺 5 块）只在没接模型时管 Agent 老路。'
+        + '接了模型后由 closeout --auto 自己分批（最近 4 块 / 积压 1 块），与缺 5 块设置无关。');
+    tile('累计调用', live.calls && live.calls.fail ? 'bad' : '',
+      live.calls ? String(live.calls.total) : '0',
+      live.calls ? ('成功 ' + live.calls.ok + ' · 失败 ' + live.calls.fail) : '还没有记录');
+    EL.llmlive.appendChild(grid);
 
-    var lc = live.lastCloseout;
-    if (lc) {
-      var fails = (lc.failures || []).length;
-      var row3 = el('div', 'lvrow');
-      row3.appendChild(el('span', 'lvdot ' + (fails ? 'bad' : 'idle'), ''));
-      row3.appendChild(el('span', 'lvtxt', '上次补账：' + hhmm(lc.at) + ' · 写入 ' + (lc.written || 0) + ' 项'
-        + (lc.done ? ' · 已追平' : '') + (lc.error || fails ? ' · 失败：' + (lc.error || lc.failures.join('；')) : '')));
-      row3.title = lc.error || lc.failures.join('；');
-      EL.llmlive.appendChild(row3);
+    // 异常细节收进折叠：有异常才渲染，summary 亮红；没事不占视觉。
+    var issues = [];
+    if (last && last.purpose === '测试' && last.ok && last.eligible === false) {
+      issues.push({ text: '测试通过的是 ' + last.model + '，后台不会用它；后台只用免费/低价模型。',
+        title: '显式测试可以探昂贵模型，但后台不会自动降级调用它们。想让它跑，先在模型策略里显式恢复该模型。' });
     }
-    if (live.calls) {
-      EL.llmlive.appendChild(el('div', 'lvrow lvmeta',
-        '累计 ' + live.calls.total + ' 次调用（成功 ' + live.calls.ok + ' / 失败 ' + live.calls.fail + '）'));
+    if (live.outage) {
+      issues.push({ text: '断供中：' + (live.outage.text || '所有接口与模型都调用不通') + ' · 起始 ' + hhmm(live.outage.since) + ' · 最近 ' + hhmm(live.outage.at),
+        title: live.outage.error || '' });
+    }
+    if (lc && (lc.error || (lc.failures || []).length)) {
+      issues.push({ text: '上次补账失败：' + (lc.error || lc.failures.join('；')), title: lc.error || lc.failures.join('；') });
+    }
+    var switched = ((last && last.attempts) || []).filter(function (a) { return !a.ok; });
+    if (issues.length || switched.length) {
+      var fold = el('details', 'ovfold warn');
+      var sum = el('summary', '', '调用记录 · ' + (issues.length + switched.length) + ' 条异常');
+      sum.title = '展开看断供 / 失败尝试的细节';
+      fold.appendChild(sum);
+      var body = el('div', 'ovfoldbody');
+      issues.forEach(function (it) {
+        var row = el('div', 'lvrow');
+        row.appendChild(el('span', 'lvdot bad', ''));
+        var txt = el('span', 'lvtxt', it.text);
+        if (it.title) txt.title = it.title;
+        row.appendChild(txt);
+        body.appendChild(row);
+      });
+      if (switched.length) {
+        var attempts = el('div', 'lvattempts');
+        switched.slice(0, 30).forEach(function (a) {
+          var ar = el('div', 'lvrow lvattempt' + (a.withdrawn ? ' withdrawn' : ''));
+          ar.appendChild(el('span', 'lvdot bad', ''));
+          ar.appendChild(el('span', 'lvtxt', (a.withdrawn ? '已撤回 · ' : '失败 · ') + (a.endpoint || '未知接口') + ' · ' + a.model + ' · ' + (a.error || '未知原因')));
+          ar.title = a.error || '';
+          attempts.appendChild(ar);
+        });
+        body.appendChild(attempts);
+      }
+      fold.appendChild(body);
+      EL.llmlive.appendChild(fold);
     }
     EL.llmlive.hidden = false;
   }
@@ -1781,36 +1793,47 @@
         : '已存 ' + list.length + ' 条 · 当前：' + (active ? ((active.label || active.provider || '自定义端点') + ' · ' + (active.model || '未选模型')) : '未接');
     }
     if (!list || !list.length) {
-      EL.llmkeys.appendChild(el('li', 'kempty', '还没有存过 key——在下面「接入新的 Key」贴一个，就记进这里了。'));
+      // 空态给一条可点的出路（design/03-ui-design 规则 11：空态是完成品的一部分），不放解释长文。
+      var empty = el('li', 'kempty');
+      empty.appendChild(el('b', '', '还没有存过 Key'));
+      empty.appendChild(el('span', '', '在下方贴一个，或直接读本机网关'));
+      var go = el('button', 'kbtn', '去接入');
+      go.type = 'button';
+      go.title = '焦点跳到下方的 API Key 输入框';
+      go.addEventListener('click', function () { if (EL.llmkey) EL.llmkey.focus(); });
+      empty.appendChild(go);
+      EL.llmkeys.appendChild(empty);
       return;
     }
     list.forEach(function (k) {
       var card = el('li', 'llmkey' + (k.inUse ? ' active' : ''));
       var head = el('div', 'khead');
+      var idpart = el('div', 'kid');
+      idpart.appendChild(el('span', 'who', k.label || k.provider || '自定义端点'));
+      idpart.appendChild(el('span', 'kprov', shortHost(k.baseURL) + ' · ' + k.keyMasked));
+      head.appendChild(idpart);
       if (k.inUse) head.appendChild(el('span', 'kbadge', '使用中'));
       if (k.autoRoute) head.appendChild(el('span', 'kbadge auto', '自动路由'));
-      head.appendChild(el('span', 'who', k.label || k.provider || '自定义端点'));
-      head.appendChild(el('span', 'kprov', shortHost(k.baseURL)));
-      head.appendChild(el('span', 'kprov', k.keyMasked));
       head.appendChild(el('span', 'grow', ''));
-      head.appendChild(el('span', 'kprov', (k.modelCount || 0) + ' 个模型'));
+      var ops = el('span', 'kops');
       if (!k.inUse) {
         var use = el('button', 'kbtn', '使用这个');
         use.type = 'button';
         use.title = '切到这条 Key，用它的当前模型';
         use.addEventListener('click', function () { keyAction('use', k.id, k, {}, null); });
-        head.appendChild(use);
+        ops.appendChild(use);
       }
       var tst = el('button', 'kbtn', '测');
       tst.type = 'button';
       tst.title = '用这条 Key 发一条最短请求（不切换当前 Key）';
-      head.appendChild(tst);
+      ops.appendChild(tst);
       var del = el('button', 'kbtn danger', '删');
       del.type = 'button';
       del.title = k.inUse ? '正在使用，先切到别的再删' : '从钥匙串删掉这条';
       del.disabled = !!k.inUse;
       del.addEventListener('click', function () { keyAction('remove', k.id, k, {}, null); });
-      head.appendChild(del);
+      ops.appendChild(del);
+      head.appendChild(ops);
       card.appendChild(head);
 
       var meta = el('div', 'kmeta');
@@ -1853,15 +1876,9 @@
         groups.appendChild(route);
       }
       function addGroup(title, note, items, excluded) {
-        var section = el('section', 'kgroup');
-        var head = el('div', 'kghead');
-        head.appendChild(el('b', '', title));
-        head.appendChild(el('span', '', items.length ? items.length + ' 个' : '无'));
-        section.appendChild(head);
-        if (note) {
-          if (title === '当前使用' || title === '当前选择') section.appendChild(el('p', 'kgnote', note));
-          else section.title = note;
-        }
+        // 「当前使用」默认展开（开页第一眼）；可用 / 当前不用折叠为计数行，展开才铺 chips
+        //——默认视图每张卡只占三五行，扫描快，需要时再展开（design/03-ui-design 规则 9/10）。
+        var primary = title === '当前使用' || title === '当前选择';
         var chips = el('div', 'kmodels');
         if (!items.length) {
           chips.appendChild(el('span', 'knone', '无'));
@@ -1873,8 +1890,26 @@
           var rest = items.slice(8);
           if (rest.length) chips.appendChild(moreButton(k, rest, status, '显示其余 ' + rest.length + ' 个', excluded));
         }
-        section.appendChild(chips);
-        groups.appendChild(section);
+        if (primary) {
+          var section = el('section', 'kgroup');
+          var head = el('div', 'kghead');
+          head.appendChild(el('b', '', title));
+          head.appendChild(el('span', '', items.length ? items.length + ' 个' : '无'));
+          section.appendChild(head);
+          if (note) section.appendChild(el('p', 'kgnote', note));
+          section.appendChild(chips);
+          groups.appendChild(section);
+        } else {
+          var fold = el('details', 'kgfold');
+          var sum = el('summary');
+          sum.appendChild(el('b', '', title));
+          sum.appendChild(el('span', 'kgcount', items.length ? items.length + ' 个' : '无'));
+          sum.appendChild(el('span', 'kgarrow', '›'));
+          if (note) sum.title = note;
+          fold.appendChild(sum);
+          fold.appendChild(chips);
+          groups.appendChild(fold);
+        }
       }
       addGroup(k.inUse ? '当前使用' : '当前选择', policy.backgroundModel
         ? '后台优先 ' + policy.backgroundModel + (k.model && k.model !== policy.backgroundModel ? ' · 已选 ' + k.model : '')
@@ -2032,6 +2067,11 @@
       .catch(function () {
         if (EL.llmstate) EL.llmstate.textContent = '读不到配置';
         if (EL.llmkeystate) EL.llmkeystate.textContent = '读不到配置';
+        // hero 也要给出错误态：不能停在「正在读取」的骨架上冒充还在加载。
+        if (EL.llmovmain) {
+          EL.llmovmain.textContent = '';
+          EL.llmovmain.appendChild(el('span', 'ovbadge bad', '读不到配置'));
+        }
       });
   }
 
@@ -2843,6 +2883,9 @@ function makeCadenceSelect(runner, key, labels, current, fallback) {
   // 会话数/建账数仍从 status 取，实时通道不返回这些重算字段，避免把数字冲成 0。
   function applyLiveAgents(st, live) {
     if (!live || !Array.isArray(live.hosts)) return st || {};
+    // 校准中的空壳不算结论：后台重算没回来时保持上一份画面，不能画成「一家都没装」。
+    // 重算完（refreshing=false）空 hosts 就是真实的「全卸载了」，照常清空。
+    if (live.refreshing && !live.hosts.length) return st || {};
     // 实时通道是「本机有哪些 Agent」的唯一真相：不合并旧快照的 hosts，
     // 否则卸载后残留的那一家会因为旧字段被 Object.assign 带回来。
     // 会话/建账数只从 status 补到同名卡片上，不参与「有没有这家」的判定。
@@ -2895,11 +2938,10 @@ function makeCadenceSelect(runner, key, labels, current, fallback) {
           // URL 没显式指定 view 时，恢复上次看的那一页，而不是一律回看板。
           var explicit = new URLSearchParams(location.search).get('view');
           if (!explicit && SNAP_VIEW !== currentView) showView(SNAP_VIEW, false);
-          showUpdating('正在更新面板…');
+          // 不再无条件挂「正在更新面板」：更新条只看服务端 refreshing 真状态（paintUpdating）。
+          // 冷开吃磁盘快照不强制校准（2026-12-05），打开＝现成画面，不该先吓一下。
         }
       }
-    } else if (SNAP_RESTORED) {
-      showUpdating('正在更新面板…');
     }
     var pollMs = 5000;
     Promise.all([
